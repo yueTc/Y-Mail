@@ -345,7 +345,10 @@ fn collect_recipients(message: &OutgoingMessage) -> Result<Vec<String>, MessageE
 }
 
 /// 地址规整：去掉尖括号与空白，拒绝注入字符，要求包含 `@`。
-fn normalize_address(raw: &str) -> Option<String> {
+///
+/// 发信前的信封地址（MAIL FROM / RCPT TO）也走同一套规则：地址里只要能塞进
+/// 控制字符或空白，攻击者就能在 SMTP 会话里拼出第二条命令。
+pub(crate) fn normalize_address(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_start_matches('<').trim_end_matches('>').trim();
     if trimmed.is_empty() {
         return None;
@@ -355,6 +358,10 @@ fn normalize_address(raw: &str) -> Option<String> {
             .chars()
             .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '<' | '>' | ',' | ';'))
     {
+        return None;
+    }
+    // RFC 5321 一条路径最长 256 字节，这里按 320 卡住，防止超长地址把命令行撑爆。
+    if trimmed.len() > 320 {
         return None;
     }
     Some(trimmed.to_string())

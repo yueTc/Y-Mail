@@ -30,7 +30,10 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(900);
 /// 跟随跳转的上限。
 const MAX_REDIRECTS: usize = 5;
 /// 单次响应字节上限，避免被超大文件拖垮内存。
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024 * 1024;
+///
+/// 原来是 1 GB：整包读进内存再落盘，等于给一条恶意链接留了撑爆进程的入口。
+/// 网易外部附件常见几十兆，256 MB 已经够宽，再大就让用户自己去网页上下。
+const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 /// 认得出的网易域名后缀。
 const ALLOWED_HOST_SUFFIXES: [&str; 4] = ["163.com", "126.com", "yeah.net", "188.com"];
 
@@ -340,7 +343,20 @@ async fn get_following_redirects(
     url: &str,
     timeout: Duration,
 ) -> Result<RawResponse, EngineError> {
+    get_following_redirects_with(route, url, timeout, ensure_public_target).await
+}
+
+/// 同上，但把「这一跳能不能去」的判断做成参数。
+///
+/// 生产路径永远传 `ensure_public_target`；单测要连本机的临时服务器，才需要换成放行。
+async fn get_following_redirects_with(
+    route: Option<&ProxyRoute>,
+    url: &str,
+    timeout: Duration,
+    guard: fn(&Url) -> Result<(), EngineError>,
+) -> Result<RawResponse, EngineError> {
     let mut current = Url::parse(url).map_err(|_| bad("网易给的地址没法解析"))?;
+    guard(&current)?;
     for _ in 0..=MAX_REDIRECTS {
         let response = request(route, "GET", &current, None, timeout).await?;
         if (300..400).contains(&response.status) {
@@ -349,14 +365,98 @@ async fn get_following_redirects(
                 .ok_or_else(|| bad("网易的跳转缺了目标地址"))?
                 .to_string();
             current = current.join(&location).map_err(|_| bad("网易给的跳转地址不对"))?;
-            if current.scheme() != "https" && current.scheme() != "http" {
-                return Err(bad("网易的跳转去了不支持的协议"));
-            }
+            // 每一跳都要重新验：首跳的域名是白名单过的，跳过去之后可能是任意地址。
+            guard(&current)?;
             continue;
         }
         return Ok(response);
     }
     Err(bad("网易的跳转次数太多，先不下了"))
+}
+
+/// 跳转目标必须是公网上的 http(s) 地址。
+///
+/// 为什么每一跳都要验：下载链接是服务器给的，跟不跟随全看它。原来只验协议，
+/// 于是「302 到 `http://127.0.0.1:8080/` 或 `http://169.254.169.254/`」也能通，
+/// 响应体还会被当成附件写到本机 —— 等于给了一个读内网的口子。
+/// 这里挡掉字面量的环回 / 内网 / 链路本地地址与本机名；
+/// DNS 重绑定这类花样挡不住，但最常见的「直接指内网 IP」已经堵上。
+fn ensure_public_target(url: &Url) -> Result<(), EngineError> {
+    if url.scheme() != "https" && url.scheme() != "http" {
+        return Err(bad("网易的跳转去了不支持的协议"));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| bad("网易的跳转没给主机名"))?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() {
+        return Err(bad("网易的跳转没给主机名"));
+    }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return Err(bad("网易的跳转指向了本机，已停止下载"));
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_private_address(ip) {
+            return Err(bad("网易的跳转指向了内网地址，已停止下载"));
+        }
+    }
+    Ok(())
+}
+
+/// 环回、内网、链路本地、未指定地址都算「不该访问」。
+fn is_private_address(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || octets[0] == 0
+                // 100.64.0.0/10 运营商级 NAT
+                || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            let segments = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                // fc00::/7 唯一本地地址
+                || (segments[0] & 0xfe00) == 0xfc00
+                // fe80::/10 链路本地
+                || (segments[0] & 0xffc0) == 0xfe80
+                // ::ffff:a.b.c.d 映射的 IPv4 再验一遍
+                || v6
+                    .to_ipv4_mapped()
+                    .map(|v4| {
+                        let octets = v4.octets();
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || v4.is_unspecified()
+                            || octets[0] == 0
+                    })
+                    .unwrap_or(false)
+        }
+    }
+}
+
+/// 给落盘的文件打上「来自网络」的标记（Windows 的 Mark-of-the-Web）。
+///
+/// 为什么要有：不写这个，下载目录里的 `.exe` / `.lnk` / `.bat` 双击就静默执行；
+/// 写了之后 Windows 和 Office 才知道该走 SmartScreen / 受保护视图那套提醒。
+/// 具体做法是写 NTFS 备用数据流 `:Zone.Identifier`，写不进去（FAT32、网络盘）就算了。
+pub(crate) fn mark_from_internet(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(PathBuf::from(stream), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// 取附件信息（文件名、大小）。
@@ -465,6 +565,8 @@ impl MailEngine {
         let filename = clean_file_name(&info.filename).unwrap_or_else(|| "外部附件".to_string());
         let path = unique_path(&dir, &filename);
         std::fs::write(&path, &response.body)?;
+        // 这是网上下来的东西，得让 Windows 知道，双击 .exe 才不会被静默执行。
+        mark_from_internet(&path);
         Ok(SavedExternalAttachment {
             path: path.to_string_lossy().to_string(),
             filename,
@@ -524,6 +626,60 @@ mod tests {
     }
 
     #[test]
+    fn 跳转目标不能指向本机和内网() {
+        for target in [
+            "http://127.0.0.1:8080/x",
+            "http://localhost/x",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.5/x",
+            "http://192.168.1.1/x",
+            "http://172.16.0.1/x",
+            "http://[::1]/x",
+            "http://[fe80::1]/x",
+            "http://0.0.0.0/x",
+            "http://100.64.1.1/x",
+        ] {
+            let url = Url::parse(target).expect("可解析");
+            assert!(ensure_public_target(&url).is_err(), "{target} 应被拒绝");
+        }
+    }
+
+    #[test]
+    fn 正常公网地址放行() {
+        for target in [
+            "https://dl.163.com/file/1.zip",
+            "http://u.163.com/large-attachment-download/index.html?file=abc",
+            "https://example.com/x",
+        ] {
+            let url = Url::parse(target).expect("可解析");
+            assert!(
+                ensure_public_target(&url).is_ok(),
+                "{target} 应放行：{:?}",
+                ensure_public_target(&url)
+            );
+        }
+    }
+
+    #[test]
+    fn 非网页协议不算公网目标() {
+        let url = Url::parse("ftp://dl.163.com/x").expect("可解析");
+        assert!(ensure_public_target(&url).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn 落盘文件会带上来路标记() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("a.bin");
+        std::fs::write(&path, b"x").expect("写文件");
+        mark_from_internet(&path);
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let text = std::fs::read_to_string(PathBuf::from(stream)).expect("读得到来路标记");
+        assert!(text.contains("ZoneId=3"), "{text}");
+    }
+
+    #[test]
     fn 解析定长与分块响应() {
         let fixed = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").expect("可解析");
         assert_eq!(fixed.status, 200);
@@ -569,7 +725,8 @@ mod tests {
         });
 
         let start = format!("http://127.0.0.1:{}/start", addr.port());
-        let response = get_following_redirects(None, &start, Duration::from_secs(5))
+        // 临时服务器在本机，公网校验会把它拦掉，所以这里换成放行的守门函数。
+        let response = get_following_redirects_with(None, &start, Duration::from_secs(5), |_| Ok(()))
             .await
             .expect("下载成功");
         assert_eq!(response.status, 200);

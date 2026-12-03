@@ -327,11 +327,9 @@ fn insert_metas(ctx: &Arc<WorkerContext>, folder_id: i64, metas: Vec<MessageMeta
         .map(|meta| to_new_message(ctx.account_id, folder_id, meta))
         .collect();
     let store = lock_store(&ctx.store);
-    let count = store
-        .count_account_messages(ctx.account_id)
-        .map_err(Failure::store)?;
-    let bytes = store
-        .account_message_bytes(ctx.account_id)
+    // 容量闸门：一次拿到"多少封、多大"，别为了两个数扫两遍表。
+    let (count, bytes) = store
+        .account_message_totals(ctx.account_id)
         .map_err(Failure::store)?;
     if count >= ctx.config.max_messages_per_account || bytes >= ctx.config.max_bytes_per_account {
         tracing::warn!(account = ctx.account_id, "本地已达账号容量上限，暂停写入新邮件");

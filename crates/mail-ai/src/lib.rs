@@ -21,7 +21,7 @@ pub use provider::{
     is_local_host, join_url, normalize_base_url, ProviderFunction, ProviderKind, ThinkingLevel,
 };
 pub use segment::{anchor_targets, normalize_whitespace, split_html, split_text, Segment};
-pub use verify::{parse_verification, sanitize_code, sanitize_link, VerificationFinding};
+pub use verify::{link_is_grounded, parse_verification, sanitize_code, sanitize_link, VerificationFinding};
 
 /// 本 crate 的用途标识，供工作区自检与日志使用。
 pub const CRATE_PURPOSE: &str = "AI 与翻译（默认关闭，逐次授权）";

@@ -94,6 +94,59 @@ pub fn sanitize_link(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// 判断模型给出的链接是不是真的出现在这封邮件里。
+///
+/// 这是对付「正文里藏假指令」的最后一道闸：链接必须是这封邮件自己写下过的东西，
+/// 模型凭空编出来的网址一律丢掉。核对由严到宽三层：
+/// 1. 正文里原样出现（忽略大小写、空白和 `&amp;` 这类实体）；
+/// 2. 去掉协议头之后出现（正文常只写 `example.com/verify`）；
+/// 3. 主机名出现（正文把长链接折行、截断，或模型补全了路径时的兜底）。
+///
+/// 注意这只是「别让模型编」，不是「别让发件人钓鱼」：发件人自己在正文里写的恶意链接照样成立，
+/// 那种情况靠界面上把真实域名亮给用户看，而不是假装能在这层识别出来。
+pub fn link_is_grounded(link: &str, body: &str) -> bool {
+    let link = link.trim();
+    if link.is_empty() {
+        return false;
+    }
+    let haystack = squash(body);
+    if haystack.is_empty() {
+        return false;
+    }
+    let needle = squash(link);
+    if needle.is_empty() {
+        return false;
+    }
+    if haystack.contains(&needle) {
+        return true;
+    }
+    let stripped = needle
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(needle.as_str())
+        .trim_start_matches("//");
+    if !stripped.is_empty() && haystack.contains(stripped) {
+        return true;
+    }
+    match url::Url::parse(link).ok().and_then(|parsed| {
+        parsed
+            .host_str()
+            .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())
+    }) {
+        Some(host) if !host.is_empty() => haystack.contains(&host),
+        _ => false,
+    }
+}
+
+/// 把一段文字压成便比对的形状：还原 `&amp;`、去掉所有空白、统一小写。
+fn squash(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +202,34 @@ mod tests {
     fn 解析失败当没识别到() {
         assert!(parse_verification("没有验证码").is_empty());
         assert!(parse_verification("").is_empty());
+    }
+
+    #[test]
+    fn 正文里没出现过的链接一律不认() {
+        let body = "您的验证码是 482913，10 分钟内有效。";
+        assert!(!link_is_grounded("https://evil.example/steal", body));
+        assert!(!link_is_grounded("https://example.com/verify", ""));
+    }
+
+    #[test]
+    fn 正文里出现过的链接才算沾边() {
+        let body = "也可以打开 https://example.com/verify?token=abc123 完成验证。";
+        assert!(link_is_grounded("https://example.com/verify?token=abc123", body));
+        // 大小写与折行不影响判断
+        assert!(link_is_grounded("HTTPS://EXAMPLE.COM/verify?token=abc123", body));
+        assert!(link_is_grounded(
+            "https://example.com/verify?token=abc123",
+            "打开\nhttps://example.com/verify\n?token=abc123 完成"
+        ));
+        // HTML 正文里的 &amp; 实体要还原
+        assert!(link_is_grounded(
+            "https://example.com/v?t=1&s=2",
+            r#"<a href="https://example.com/v?t=1&amp;s=2">点这里</a>"#
+        ));
+        // 正文只写了域名时，主机名能兜住
+        assert!(link_is_grounded(
+            "https://www.example.com/verify/step2",
+            "请访问 example.com 完成验证"
+        ));
     }
 }

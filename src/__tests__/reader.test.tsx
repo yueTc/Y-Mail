@@ -10,6 +10,8 @@ import MessageReader, {
   buildReaderDocument,
   externalReaderLink,
   isExecutableAttachment,
+  safeFontFamily,
+  safeFontSize,
 } from "../MessageReader";
 import type { InboxMessage, LabelGroup, MessageAttachment, MessageBody } from "../api";
 import { api } from "../api";
@@ -467,5 +469,37 @@ describe("读信页的标签组胶囊", () => {
     await waitFor(() =>
       expect(vi.mocked(api.setMessageGroupValue)).toHaveBeenCalledWith(42, 3, null, 3),
     );
+  });
+
+  it("字体设置收不紧就退回默认，正常字体名照旧", () => {
+    expect(safeFontFamily("'Microsoft YaHei',sans-serif")).toBe("'Microsoft YaHei',sans-serif");
+    expect(safeFontFamily("微软雅黑")).toBe("微软雅黑");
+    expect(safeFontFamily(undefined)).toContain("Segoe UI");
+    for (const evil of [
+      "</style><img src=https://evil.example/x>",
+      "Arial;background:url(https://evil.example/x)",
+      "Arial}body{display:none",
+      "Arial\\75 rl(x)",
+    ]) {
+      expect(safeFontFamily(evil)).toContain("Segoe UI");
+    }
+  });
+
+  it("字号只收 10 到 28 之间的整数", () => {
+    expect(safeFontSize(15)).toBe(15);
+    expect(safeFontSize(9)).toBe(10);
+    expect(safeFontSize(99)).toBe(28);
+    expect(safeFontSize(Number.NaN)).toBe(15);
+    expect(safeFontSize(undefined)).toBe(15);
+  });
+
+  it("正文文档里的样式不会因为字体设置被提前闭合", () => {
+    const html = buildReaderDocument("<p>正文</p>", {
+      allowRemoteImages: false,
+      dark: false,
+      fontFamily: "</style><img src=https://evil.example/pixel>",
+    });
+    expect(html.match(/<\/style>/g)?.length).toBe(1);
+    expect(html).not.toContain("evil.example");
   });
 });

@@ -157,10 +157,13 @@ impl Loopback {
                     _ => {}
                 }
             }
-            let outcome = if let Some(reason) = error {
-                Err(OAuthError::Denied(sanitize_reason(&reason)))
-            } else if state.as_deref() != Some(expected_state) {
+            // 先验 state 再看 error：回调端口是本机的，别的进程或网页也能往这上面 GET。
+            // 原来的顺序让伪造的 `?error=access_denied` 抢在 state 校验前面，
+            // 能把真正的失败原因盖成"用户拒绝"；state 不对就一律按 state 不符处理。
+            let outcome = if state.as_deref() != Some(expected_state) {
                 Err(OAuthError::StateMismatch)
+            } else if let Some(reason) = error {
+                Err(OAuthError::Denied(sanitize_reason(&reason)))
             } else {
                 code.ok_or(OAuthError::Protocol)
             };
@@ -283,6 +286,23 @@ mod tests {
             .expect("写入成功");
         let error = waiting.await.expect("任务未崩溃").expect_err("应拒绝");
         assert!(matches!(error, OAuthError::StateMismatch));
+    }
+
+    #[tokio::test]
+    async fn 伪造的拒绝回调过不了状态校验() {
+        let server = bind_loopback().await.expect("绑定成功");
+        let port = server.port;
+        let waiting = tokio::spawn(server.wait_for_code("expected-state", Duration::from_secs(5)));
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.expect("连接成功");
+        client
+            .write_all(b"GET /oauth/callback?error=access_denied HTTP/1.1\r\n\r\n")
+            .await
+            .expect("写入成功");
+        let error = waiting.await.expect("任务未崩溃").expect_err("应拒绝");
+        assert!(
+            matches!(error, OAuthError::StateMismatch),
+            "没有 state 的假回调不该被当成用户拒绝：{error}"
+        );
     }
 
     #[tokio::test]

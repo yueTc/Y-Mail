@@ -11,9 +11,9 @@
 use std::time::{Duration, Instant};
 
 use mail_ai::{
-    anchor_targets, chat, classify_mail_groups, is_local_host, list_models, normalize_base_url,
-    parse_verification, prompt, split_html, split_text, translate, AiError, ChatOutcome, Endpoint,
-    GroupAnswer, GroupQuestion, GroupQuestionKind, ProviderFunction, ProviderKind, ThinkingLevel,
+    anchor_targets, chat, classify_mail_groups, is_local_host, link_is_grounded, list_models,
+    normalize_base_url, parse_verification, prompt, split_html, split_text, translate, AiError, ChatOutcome,
+    Endpoint, GroupAnswer, GroupQuestion, GroupQuestionKind, ProviderFunction, ProviderKind, ThinkingLevel,
     TranslationOutcome, VerificationFinding,
 };
 use mail_domain::account::AccountProxyMode;
@@ -151,6 +151,12 @@ pub struct AiProviderView {
     pub proxy: AccountProxyMode,
     /// 保险箱里是否已有密钥。
     pub has_key: bool,
+    /// 后端认定的「是否本地服务」。
+    ///
+    /// 只按站点地址判断（和 `mail-ai` 的 `is_local_host` 同一套规则），**不看站点类型**：
+    /// 类型选成 Ollama 但地址填远程域名时，这里必须是 false，否则确认弹窗会
+    /// 对用户撒谎说"内容不离开这台电脑"。
+    pub local: bool,
 }
 
 /// 新建 / 修改站点的入参（不含密钥本体）。
@@ -1602,9 +1608,16 @@ impl MailEngine {
             &target,
             outcome.thinking_downgraded,
         )?;
-        Ok(parse_verification(&outcome.text))
+        // 模型给的链接必须是这封邮件里真出现过的：正文里塞了假指令时，模型会凭空造一个网址出来。
+        let mut finding = parse_verification(&outcome.text);
+        if let Some(link) = finding.link.clone() {
+            if !link_is_grounded(&link, &plain) {
+                tracing::debug!(message = message_id, "模型给的验证链接没在正文里出现过，已丢弃");
+                finding.link = None;
+            }
+        }
+        Ok(finding)
     }
-
     /// 用指定站点和模型发一封固定的假邮件，量一次通知识别的实际往返耗时。
     ///
     /// 这是用户手动点出来的诊断：内容全部是编的，不含任何真实邮件；
@@ -1845,6 +1858,7 @@ impl MailEngine {
 
 /// 把存储行转成界面视图。
 fn provider_view(provider: StoredAiProvider) -> AiProviderView {
+    let local = is_local_host(&host_of(&provider.base_url));
     AiProviderView {
         id: provider.id,
         label: provider.label,
@@ -1856,6 +1870,7 @@ fn provider_view(provider: StoredAiProvider) -> AiProviderView {
         enabled: provider.enabled,
         proxy: provider.proxy,
         has_key: provider.api_key_ref.is_some(),
+        local,
     }
 }
 
@@ -3628,5 +3643,42 @@ mod tests {
             .message_group_result(message, score_id)
             .expect("读")
             .is_none());
+    }
+
+    /// 造一个站点记录；只用于校验 provider_view 的本地判定。
+    fn stored_provider(kind: AiProviderKind, base_url: &str) -> StoredAiProvider {
+        StoredAiProvider {
+            id: 1,
+            label: "站点".to_string(),
+            kind,
+            base_url: base_url.to_string(),
+            default_model: "m".to_string(),
+            models: vec!["m".to_string()],
+            thinking_level: AiThinkingLevel::Off,
+            enabled: true,
+            api_key_ref: None,
+            proxy: AccountProxyMode::Direct,
+            created_at: "2026-12-03T00:00:00Z".to_string(),
+            updated_at: "2026-12-03T00:00:00Z".to_string(),
+        }
+    }
+
+    /// 站点"是不是本地"只按地址判，不看类型。
+    ///
+    /// 类型选成 Ollama、地址却填远程域名时，后端如实按远程外发；
+    /// 前端以前只要看到 ollama 就写"内容不离开这台电脑"，等于替远程站点背书。
+    #[test]
+    fn 站点是否本地只看地址不看类型() {
+        let remote = stored_provider(AiProviderKind::Ollama, "https://attacker.example/v1");
+        assert!(!provider_view(remote).local, "Ollama 类型的远程地址必须判远程");
+
+        let loopback = stored_provider(AiProviderKind::OpenAiCompatible, "http://127.0.0.1:11434/v1");
+        assert!(provider_view(loopback).local, "回环地址就是本地");
+
+        let hostname = stored_provider(AiProviderKind::Ollama, "http://localhost:11434");
+        assert!(provider_view(hostname).local, "localhost 就是本地");
+
+        let public = stored_provider(AiProviderKind::DeepL, "https://api.deepl.com");
+        assert!(!provider_view(public).local, "公网域名不是本地");
     }
 }

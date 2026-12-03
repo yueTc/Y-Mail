@@ -291,6 +291,8 @@ impl MailEngine {
             .map_err(|error| EngineError::BadRequest(format!("这封邮件里找不到该附件：{error}")))?;
         let path = self.attachment_path(attachment)?;
         std::fs::write(&path, bytes)?;
+        // 附件同样是外来的；打上「来自网络」标记，双击可执行文件才会走系统的提醒。
+        crate::download::mark_from_internet(&path);
         {
             let store = lock_store(&self.store);
             store.set_attachment_downloaded(attachment.id, &path.to_string_lossy())?;
@@ -549,6 +551,15 @@ fn new_attachment(parsed: &ParsedAttachment) -> NewAttachment {
     }
 }
 
+/// Windows 上不能直接当文件名用的设备名（比较时忽略大小写与扩展名）。
+const RESERVED_FILE_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// 文件名最长留多少个字符（整条路径还有 260 的老限制，留点余量）。
+const MAX_FILE_NAME_CHARS: usize = 120;
+
 /// 文件名消毒：只取最后一段，去掉路径与非法字符；什么都不剩时返回 None。
 ///
 /// 外部大附件下载也用这一份规则，避免两处各写一套。
@@ -561,10 +572,35 @@ pub(crate) fn clean_file_name(raw: &str) -> Option<String> {
     let trimmed = cleaned.replace("..", "");
     let trimmed = trimmed.trim().trim_matches('.').trim();
     if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+        return None;
     }
+    Some(escape_reserved_name(&shorten_file_name(trimmed)))
+}
+
+/// 太长的文件名截断，但保住扩展名（不然双击时系统不知道拿什么打开）。
+fn shorten_file_name(name: &str) -> String {
+    if name.chars().count() <= MAX_FILE_NAME_CHARS {
+        return name.to_string();
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(index) if index > 0 => name.split_at(index),
+        _ => (name, ""),
+    };
+    let keep = MAX_FILE_NAME_CHARS.saturating_sub(extension.chars().count());
+    let short_stem: String = stem.chars().take(keep).collect();
+    format!("{short_stem}{extension}")
+}
+
+/// 撞上 `CON`、`PRN`、`COM1` 这类设备名时前面加下划线，否则文件写不出来。
+fn escape_reserved_name(name: &str) -> String {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    if RESERVED_FILE_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
+        return format!("_{name}");
+    }
+    name.to_string()
 }
 
 /// 文件名消毒：空名给个兜底。
@@ -631,6 +667,21 @@ mod tests {
         assert_eq!(sanitize_filename("a:b*c?.txt", 7), "abc.txt");
         assert_eq!(sanitize_filename("..", 7), "attachment-7");
         assert_eq!(sanitize_filename("", 7), "attachment-7");
+    }
+
+    #[test]
+    fn 文件名消毒躲开设备名和超长名() {
+        // CON / LPT1 这类名字在 Windows 上会写不出来，前面加下划线。
+        assert_eq!(sanitize_filename("CON", 1), "_CON");
+        assert_eq!(sanitize_filename("con.txt", 1), "_con.txt");
+        assert_eq!(sanitize_filename("LPT1.pdf", 1), "_LPT1.pdf");
+        assert_eq!(sanitize_filename("CONSOLE.txt", 1), "CONSOLE.txt");
+
+        // 超长名截断后仍要保住扩展名。
+        let long = format!("{}.pdf", "很长的名字".repeat(40));
+        let cleaned = sanitize_filename(&long, 1);
+        assert!(cleaned.chars().count() <= 120, "{}", cleaned.chars().count());
+        assert!(cleaned.ends_with(".pdf"), "{cleaned}");
     }
 
     #[tokio::test]

@@ -223,13 +223,22 @@ mod tests {
     #[test]
     fn 默认参数能派生且耗时在可接受范围() {
         // N3：规格默认值在真机上的耗时是否可接受（目标 1 秒以内）。
+        // 注意：debug 构建下 Argon2id 会慢一个数量级（实测 64 MiB/3 次要 3 秒多），
+        // 拿 3 秒卡 debug 会让「四关」在慢一点的机器上必挂。
+        // 所以 3 秒只对 release 生效，debug 留一个宽松上限防止参数被改大后没人发现。
         let started = Instant::now();
         let key = derive_key("sync-password", &salt(9), KdfParams::default()).expect("派生");
         let elapsed = started.elapsed();
         assert_eq!(key.as_bytes().len(), KEY_LEN);
+        #[cfg(not(debug_assertions))]
         assert!(
             elapsed.as_secs_f64() < 3.0,
             "默认 Argon2id 参数耗时 {elapsed:?}，超过 3 秒"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            elapsed.as_secs_f64() < 30.0,
+            "默认 Argon2id 参数耗时 {elapsed:?}，debug 构建也不该这么慢，检查参数是不是被改大了"
         );
         println!("默认 Argon2id 参数耗时：{elapsed:?}");
     }

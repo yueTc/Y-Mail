@@ -187,6 +187,23 @@ fn fts_phrase(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
+/// 把关键词包成 LIKE 模式，顺手把 LIKE 的通配符转义掉。
+///
+/// 不转义的话，搜一个 `%` 会命中全部邮件（不是注入，是搜错了），
+/// 搜 `_` 会变成"这里随便一个字符"。转义符本身也要转，否则用户输入 `\` 会吃掉后面的字符。
+fn like_pattern(value: &str) -> String {
+    let mut pattern = String::with_capacity(value.len() + 2);
+    pattern.push('%');
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern.push('%');
+    pattern
+}
+
 /// 由解析结果拼出 SQL 过滤片段与参数。
 struct FilterBuilder {
     sql: Vec<String>,
@@ -231,18 +248,18 @@ fn build_filter(parsed: &ParsedQuery, use_fts: bool, tag: Option<&ResolvedTag<'_
         builder.sql.push(format!("message_fts MATCH ?{index}"));
     } else {
         for keyword in &parsed.keywords {
-            let index = builder.push_param(format!("%{keyword}%"));
+            let index = builder.push_param(like_pattern(keyword));
             builder.sql.push(format!(
-                "(m.subject LIKE ?{index} OR m.from_name LIKE ?{index} \
-                 OR m.from_addr LIKE ?{index} \
+                "(m.subject LIKE ?{index} ESCAPE '\\' OR m.from_name LIKE ?{index} ESCAPE '\\' \
+                 OR m.from_addr LIKE ?{index} ESCAPE '\\' \
                  OR EXISTS (SELECT 1 FROM message_body b \
-                            WHERE b.message_id = m.id AND b.text_plain LIKE ?{index}))"
+                            WHERE b.message_id = m.id AND b.text_plain LIKE ?{index} ESCAPE '\\'))"
             ));
         }
         for value in &parsed.from {
-            let index = builder.push_param(format!("%{value}%"));
+            let index = builder.push_param(like_pattern(value));
             builder.sql.push(format!(
-                "(m.from_name LIKE ?{index} OR m.from_addr LIKE ?{index})"
+                "(m.from_name LIKE ?{index} ESCAPE '\\' OR m.from_addr LIKE ?{index} ESCAPE '\\')"
             ));
         }
     }
@@ -655,6 +672,51 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("查邮件主键")
+    }
+
+    #[test]
+    fn percent_in_keyword_is_literal() {
+        let store = migrated();
+        let a = account(&store, "a@example.com");
+        let f = inbox(&store, a);
+        store
+            .insert_messages(&[
+                message(
+                    a,
+                    f,
+                    1,
+                    "普通邮件",
+                    "张三",
+                    "zhangsan@example.com",
+                    "2026-10-04T10:00:00Z",
+                    true,
+                    false,
+                ),
+                message(
+                    a,
+                    f,
+                    2,
+                    "100% 折扣",
+                    "李四",
+                    "lisi@example.com",
+                    "2026-10-04T11:00:00Z",
+                    true,
+                    false,
+                ),
+            ])
+            .expect("插入邮件");
+
+        // 关键词没走 FTS（单字符）时走 LIKE 兜底：百分号必须被当普通字符，
+        // 否则搜一个 `%` 会把全部邮件都搜出来。
+        let percent = store
+            .search_messages(&SearchQuery::new("%", Some(a), 0, 50))
+            .expect("搜索");
+        assert_eq!(percent.total, 1, "百分号应该只匹配带百分号的那封");
+
+        let underscore = store
+            .search_messages(&SearchQuery::new("_", Some(a), 0, 50))
+            .expect("搜索");
+        assert_eq!(underscore.total, 0, "下划线不该匹配任意字符");
     }
 
     #[test]

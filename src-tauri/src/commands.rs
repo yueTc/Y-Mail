@@ -634,6 +634,9 @@ fn normalize_dir(raw: &str, label: &str) -> Result<Option<PathBuf>, CommandError
     if !path.is_absolute() {
         return Err(CommandError::input(format!("{label}要填完整路径，例如 D:\\邮件")));
     }
+    // 网络共享 / 设备路径 / 盘符根 / 系统目录一律不收：这类目录要么会把凭据和整库送到远端，
+    // 要么会让清理阶段变得危险。校验只看路径形态，先于建目录。
+    storage_dir::ensure_local_data_dir(&path, label).map_err(CommandError::input)?;
     std::fs::create_dir_all(&path)
         .map_err(|error| CommandError::new(format!("{label}没法使用（{}）：{error}", path.display())))?;
     Ok(Some(path))
@@ -1050,9 +1053,15 @@ fn open_with_default(path: &Path) -> std::io::Result<()> {
 fn reveal_file(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()?;
+        // explorer 只吃 `/select,<路径>` 这一整条参数，而且路径里的逗号会被它当分隔符。
+        // 含逗号时加引号，否则"在文件夹中显示"会跑到别的地方去。
+        let target = path.display().to_string();
+        let argument = if target.contains(',') {
+            format!("/select,\"{target}\"")
+        } else {
+            format!("/select,{target}")
+        };
+        std::process::Command::new("explorer").arg(argument).spawn()?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -3441,6 +3450,8 @@ pub struct AiProviderDto {
     pub proxy: AccountProxyDto,
     /// 保险箱里是否已有密钥。
     pub has_key: bool,
+    /// 后端认定的「是否本地服务」；确认弹窗只许用这个值，不许前端自己按站点类型猜。
+    pub local: bool,
     /// 这个站点类型支持的功能标识（邮件分类支持决策模型站点）。
     pub supported_functions: Vec<String>,
 }
@@ -3458,6 +3469,7 @@ impl AiProviderDto {
             enabled: view.enabled,
             proxy: AccountProxyDto::from_domain(view.proxy),
             has_key: view.has_key,
+            local: view.local,
             supported_functions: ALL_AI_FUNCTIONS
                 .iter()
                 .filter(|function| ai_provider_supports(view.kind, **function))
@@ -4534,6 +4546,7 @@ mod tests {
             enabled: true,
             proxy: AccountProxyMode::Direct,
             has_key: true,
+            local: false,
         });
         assert_eq!(dto.supported_functions, vec!["classify"]);
     }

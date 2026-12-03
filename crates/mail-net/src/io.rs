@@ -42,6 +42,14 @@ where
 {
     use tokio::io::AsyncWriteExt;
 
+    // 纵深防御：命令行里混进 CR/LF，在 SMTP / IMAP 里就是「一条命令变两条」，
+    // 这是协议层最经典的注入手法。命令本身不含换行是硬约束，谁违反就当场中止。
+    if line.chars().any(|ch| matches!(ch, '\r' | '\n')) {
+        return Err(ConnectionError::protocol(
+            "命令里出现了换行符，已中止发送（防止命令注入）",
+        ));
+    }
+
     stream
         .write_all(line.as_bytes())
         .await

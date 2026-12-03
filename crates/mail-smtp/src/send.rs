@@ -16,6 +16,7 @@ use mail_domain::proxy::ProxyRoute;
 use mail_net::Stream;
 use tokio::io::AsyncWriteExt;
 
+use crate::message::normalize_address;
 use crate::protocol::{authenticate, connect_greeted, read_reply, send_command, start_session};
 
 /// 单封邮件上限；与 MIME 组装层保持一致。
@@ -185,11 +186,31 @@ fn validate(request: &SendRequest) -> Result<(), SendError> {
             "发件人地址为空，无法投递",
         ));
     }
+    // 信封地址是不可信输入：一个 `\r\n` 就能把 `MAIL FROM` 一条命令拆成两条，
+    // 后面跟 `RCPT TO:` 就能把信投给任意人。这里和 MIME 组装层共用同一套规则。
+    if normalize_address(&request.mail_from).is_none() {
+        return Err(SendError::new(
+            SendErrorKind::Permanent,
+            None,
+            "发件人地址里含换行、空白或尖括号等非法字符，无法投递",
+        ));
+    }
     if request.recipients.is_empty() {
         return Err(SendError::new(
             SendErrorKind::Permanent,
             None,
             "没有收件人，无法投递",
+        ));
+    }
+    if request
+        .recipients
+        .iter()
+        .any(|item| normalize_address(item).is_none())
+    {
+        return Err(SendError::new(
+            SendErrorKind::Permanent,
+            None,
+            "收件人地址里含换行、空白或尖括号等非法字符，无法投递",
         ));
     }
     if request.raw.is_empty() {
@@ -286,6 +307,13 @@ async fn expect_reply(stream: &mut Stream, command: &str, stage: &str) -> Result
 
 /// 写 DATA 内容：点号转义 + 结束标记 `\r\n.\r\n`。
 async fn write_data(stream: &mut Stream, raw: &[u8]) -> Result<(), ConnectionError> {
+    let (body, fixed_breaks) = normalize_crlf(raw);
+    if fixed_breaks > 0 {
+        // 裸 LF / 裸 CR 会让服务器按自己的理解断行，行首点号的转义规则随之失效：
+        // 正文里一行开头的 `.` 就再也转不成 `..`，可以直接伪造结束标记 `\r\n.\r\n`。
+        tracing::debug!("正文里有 {fixed_breaks} 处裸换行，已统一成 CRLF");
+    }
+    let raw = body.as_slice();
     let mut payload = Vec::with_capacity(raw.len() + 16);
     // 逐行处理；行首的点号要双写，这是 SMTP 的转义规则。
     let mut start = 0usize;
@@ -317,14 +345,55 @@ async fn write_data(stream: &mut Stream, raw: &[u8]) -> Result<(), ConnectionErr
         .map_err(|error| ConnectionError::network(format!("发送邮件正文失败：{error}")))
 }
 
-/// 去掉地址里的尖括号与首尾空白，防止把命令参数拼坏。
+/// 把正文里的裸 LF / 裸 CR 统一成 CRLF，返回（新正文，修正了几处）。
+///
+/// SMTP 的 DATA 阶段只认 CRLF 作行结束。正文里若混进裸 LF，服务器会把两行并成一行，
+/// [`write_data`] 里按 `\r\n` 切行做点号转义的前提就不成立了。
+fn normalize_crlf(raw: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(raw.len() + 16);
+    let mut fixed = 0usize;
+    let mut index = 0usize;
+    while index < raw.len() {
+        match raw[index] {
+            b'\r' => {
+                if raw.get(index + 1) == Some(&b'\n') {
+                    out.extend_from_slice(b"\r\n");
+                    index += 2;
+                } else {
+                    out.extend_from_slice(b"\r\n");
+                    fixed += 1;
+                    index += 1;
+                }
+            }
+            b'\n' => {
+                out.extend_from_slice(b"\r\n");
+                fixed += 1;
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    (out, fixed)
+}
+
+/// 去掉地址里的尖括号与首尾空白，并滤掉任何能把命令行拼坏的字符。
+///
+/// 这是第二层防线：[`validate`] 已经拒绝过非法地址，这里再滤一遍，
+/// 保证就算有人绕过 `validate`，也拼不出第二行命令。
 fn sanitize_path(value: &str) -> String {
     value
         .trim()
         .trim_start_matches('<')
         .trim_end_matches('>')
         .trim()
-        .to_string()
+        .chars()
+        .filter(|ch| {
+            !ch.is_control() && !ch.is_whitespace() && !matches!(ch, '<' | '>' | ',' | ';' | '"' | '\\')
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {
@@ -337,7 +406,8 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
 
-    use super::{send, SendErrorKind, SendRequest};
+    use super::{normalize_crlf, sanitize_path, send, SendErrorKind, SendRequest};
+    use crate::message::normalize_address;
 
     fn request(port: u16) -> SendRequest {
         SendRequest {
@@ -688,5 +758,71 @@ mod tests {
         let request = request(1);
         let text = format!("{request:?}");
         assert!(!text.contains("pw-secret"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn 发件人地址含换行时直接拒绝且不连网() {
+        let mut request = request(1);
+        request.mail_from = "user@example.com\r\nRCPT TO:<attacker@example.com>".to_string();
+        let err = send(&request, None).await.expect_err("含换行的发件人必须被拒");
+        assert_eq!(err.kind, SendErrorKind::Permanent);
+        assert!(err.message.contains("非法字符"), "{}", err.message);
+        assert!(
+            !err.message.contains("attacker"),
+            "错误信息不许回显地址：{}",
+            err.message
+        );
+    }
+
+    #[tokio::test]
+    async fn 收件人地址含换行空白或尖括号时直接拒绝() {
+        for recipient in [
+            "victim@example.com;\r\nRCPT TO:<attacker@example.com>",
+            "victim@example.com RCPT TO:<attacker@example.com>",
+            "victim@exam\rple.com",
+            "victim@example.com\nx@y.com",
+            "victim example.com",
+        ] {
+            let mut request = request(1);
+            request.recipients = vec![recipient.to_string()];
+            let err = send(&request, None).await.expect_err("非法收件人必须被拒");
+            assert_eq!(err.kind, SendErrorKind::Permanent, "{recipient:?}");
+        }
+    }
+
+    #[test]
+    fn 首尾尖括号与空白会被规整掉不算非法() {
+        // `<>` 是 MIME 里合法的路径写法，首尾换行也进不了命令行（trim 掉了），
+        // 规整就行，没必要让用户改地址；夹在中间的控制字符才是注入。
+        assert!(normalize_address("victim@example.com>").is_some());
+        assert!(normalize_address("victim@example.com\r").is_some());
+        assert_eq!(
+            normalize_address("<victim@example.com>").as_deref(),
+            Some("victim@example.com")
+        );
+    }
+
+    #[test]
+    fn 裸换行会被统一成crlf() {
+        let (fixed_lf, count) = normalize_crlf(b"a\nb");
+        assert_eq!(fixed_lf, b"a\r\nb");
+        assert_eq!(count, 1);
+
+        let (fixed_cr, count) = normalize_crlf(b"a\rb");
+        assert_eq!(fixed_cr, b"a\r\nb");
+        assert_eq!(count, 1);
+
+        let (untouched, count) = normalize_crlf(b"a\r\nb");
+        assert_eq!(untouched, b"a\r\nb");
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn 地址消毒会滤掉换行与尖括号() {
+        assert_eq!(sanitize_path("<a@b.com>"), "a@b.com");
+        assert_eq!(
+            sanitize_path("a@b.com\r\nRCPT TO:<x@y.com>"),
+            "a@b.comRCPTTO:x@y.com"
+        );
     }
 }

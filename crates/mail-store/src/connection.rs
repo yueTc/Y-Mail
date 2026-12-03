@@ -162,7 +162,11 @@ impl Store {
 
     /// 执行尚未应用的迁移；幂等，可重复调用。
     pub fn run_migrations(&mut self) -> Result<MigrationReport, StoreError> {
-        migrations::migrate(&mut self.conn)
+        let report = migrations::migrate(&mut self.conn)?;
+        // 迁移会动表结构和索引，统计信息跟着过期，查询计划可能挑错索引。
+        // PRAGMA optimize 就是官方给的「顺手更新一下统计」，没活干时立即返回，很便宜。
+        let _ = self.conn.execute_batch("PRAGMA optimize;");
+        Ok(report)
     }
 
     /// 做一次 SQLite 官方完整性检查；迁移切换前用来确认复制出来的库能安全打开。

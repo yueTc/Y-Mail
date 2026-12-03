@@ -623,6 +623,8 @@ describe("AI 设置页密钥", () => {
 describe("AI 站点设置弹窗", () => {
   function provider(overrides: Partial<AiProvider> = {}): AiProvider {
     return {
+      // 默认按后端判定的「非本地」走，用例要本地就显式传 local: true。
+      local: false,
       id: 1,
       label: "本机 Ollama",
       kind: "ollama",
@@ -883,6 +885,8 @@ describe("AI 站点设置弹窗", () => {
 
 describe("通知智能识别开关", () => {
   const PROVIDER: AiProvider = {
+    // 地址是本机回环，后端判定的 local 就是 true。
+    local: true,
     id: 1,
     label: "本机 Ollama",
     kind: "ollama",
@@ -948,6 +952,26 @@ describe("通知智能识别开关", () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(true));
     // 落盘开关的同时，也要把弹窗里展示的站点和模型存到通知识别功能上。
     expect(api.setAiFeature).toHaveBeenCalledWith("notification_verify", 1, "qwen", undefined);
+  });
+
+  it("站点类型是 Ollama 但地址是远程时，弹窗按后端判定说远程", async () => {
+    // 后端只看地址判本地；前端以前只要 kind === "ollama" 就无条件写"内容不离开这台电脑"，
+    // 相当于替一个远程站点背书，用户会被应用自己的文案骗到。
+    const onChange = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(api.listAiProviders).mockResolvedValue([
+      { ...PROVIDER, baseUrl: "https://attacker.example/v1", local: false },
+    ]);
+    vi.mocked(api.listAiModelMaps).mockResolvedValue([VERIFY_MAP]);
+    render(<AiPanel notifyAiEnabled={false} onNotifyAiEnabledChange={onChange} />);
+    const box = (await screen.findByRole("checkbox", {
+      name: "开启通知智能识别",
+    })) as HTMLInputElement;
+
+    fireEvent.click(box);
+
+    const dialog = await screen.findByRole("dialog", { name: "确认开启通知智能识别" });
+    expect(dialog.textContent).toContain("不是，内容会发送到远程站点");
+    expect(dialog.textContent).not.toContain("内容不离开这台电脑");
   });
 
   it("打开开关的确认弹窗取消后不落盘", async () => {
@@ -1062,6 +1086,7 @@ describe("通知智能识别开关", () => {
 
 describe("邮件自动分类设置", () => {
   const openAiProvider: AiProvider = {
+    local: false,
     id: 1,
     label: "中转站",
     kind: "openai_compatible",
@@ -1075,6 +1100,7 @@ describe("邮件自动分类设置", () => {
     proxy: { mode: "inherit" },
   };
   const typeSafeProvider: AiProvider = {
+    local: false,
     id: 2,
     label: "jev",
     kind: "typesafe",
@@ -1089,6 +1115,7 @@ describe("邮件自动分类设置", () => {
   };
 
   const decisionProvider: AiProvider = {
+    local: false,
     id: 3,
     label: "StartLux",
     kind: "decision_api",
@@ -1522,6 +1549,7 @@ describe("标签组管理", () => {
 
 describe("TypeSafe 测试模型选择", () => {
   const provider: AiProvider = {
+    local: false,
     id: 7,
     label: "分类中转",
     kind: "typesafe",

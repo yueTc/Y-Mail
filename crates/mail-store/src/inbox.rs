@@ -141,14 +141,41 @@ pub(crate) const INBOX_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.uid, 
     m.has_attachments, m.is_read, m.is_flagged, m.snippet, m.message_id_header, \
     a.email, a.display_name, a.color, f.full_path";
 
-/// 作用范围过滤：?1 账号编号，?2 文件夹编号，?3 文件夹类型，?5 是否只看红旗。
+/// 作用范围过滤：按查询条件拼出**静态**条件 + 绑定值。
 ///
-/// 优先级：指定了文件夹就只看它；否则指定了类型就只看这一类（「所有草稿」「所有已发送」）；
-/// 否则红旗视图（?5 = 1）看这个账号的全部文件夹，剩下的默认只看收件箱。
-const SCOPE_FILTER: &str = "((?1 IS NULL OR m.account_id = ?1) \
-    AND ((?2 IS NOT NULL AND m.folder_id = ?2) \
-        OR (?2 IS NULL AND ((?3 IS NOT NULL AND f.kind = ?3) \
-            OR (?3 IS NULL AND (?5 = 1 OR f.kind = 'inbox'))))))";
+/// 原来用的是 `(?1 IS NULL OR m.account_id = ?1)` 这种"可选参数"写法，SQLite 没法据此选索引，
+/// `EXPLAIN QUERY PLAN` 实测是 `SCAN m` —— 也就是说邮件一多，每次翻页都要全表扫。
+/// 改成按分支拼静态 SQL 之后，`idx_message_account_date` 这些索引才用得上。
+///
+/// 优先级与原来一致：指定了文件夹就只看它；否则指定了类型就只看这一类（「所有草稿」「所有已发送」）；
+/// 否则红旗视图（`flagged_only`）看这个账号的全部文件夹，剩下默认只看收件箱。
+///
+/// `include_unread` 传 false 时不管未读：线程模式的未读要按"线程里有没有未读"在窗口层算，
+/// 提前按单封邮件过滤会把线程的 message_count / unread_count 算错。
+fn scope_clause(query: &InboxQuery, include_unread: bool) -> (String, Vec<rusqlite::types::Value>) {
+    let mut clause = String::from("1 = 1");
+    let mut params: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(account_id) = query.account_id {
+        clause.push_str(" AND m.account_id = ?");
+        params.push(rusqlite::types::Value::Integer(account_id));
+    }
+    if let Some(folder_id) = query.folder_id {
+        clause.push_str(" AND m.folder_id = ?");
+        params.push(rusqlite::types::Value::Integer(folder_id));
+    } else if let Some(kind) = query.folder_kind.as_deref() {
+        clause.push_str(" AND f.kind = ?");
+        params.push(rusqlite::types::Value::Text(kind.to_string()));
+    } else if !query.flagged_only {
+        clause.push_str(" AND f.kind = 'inbox'");
+    }
+    if include_unread && query.unread_only {
+        clause.push_str(" AND m.is_read = 0");
+    }
+    if query.flagged_only {
+        clause.push_str(" AND m.is_flagged = 1");
+    }
+    (clause, params)
+}
 
 /// 线程聚合的基础查询（含有效线程键 tkey）。
 const THREAD_BASE: &str = "SELECT m.id, m.account_id, m.folder_id, m.uid, m.thread_key, \
@@ -168,8 +195,32 @@ const THREAD_RANKED: &str = "SELECT base.*, \
     SUM(CASE WHEN base.is_read = 0 THEN 1 ELSE 0 END) OVER (PARTITION BY base.account_id, base.tkey) AS unread_count \
     FROM base";
 
-/// 线程模式的行过滤：每个线程只留最新一封；未读过滤看线程整体。
-const THREAD_ROW_FILTER: &str = "rn = 1 AND (?4 = 0 OR unread_count > 0)";
+/// 线程模式的行过滤：每个线程只留最新一封；未读过滤看线程整体（线程里有未读才算这个线程未读）。
+fn thread_row_filter(unread_only: bool) -> &'static str {
+    if unread_only {
+        "rn = 1 AND unread_count > 0"
+    } else {
+        "rn = 1"
+    }
+}
+
+/// 平铺列表的 SQL 与绑定值。
+///
+/// 单独抽出来是为了让「查询计划有没有走索引」的测试用同一份语句，
+/// 不至于测试里抄一份、生产里改一份，两边悄悄漂移。
+fn flat_list_query(query: &InboxQuery) -> (String, Vec<rusqlite::types::Value>) {
+    let (scope, mut params) = scope_clause(query, true);
+    params.push(rusqlite::types::Value::Integer(query.limit));
+    params.push(rusqlite::types::Value::Integer(query.offset));
+    let sql = format!(
+        "SELECT {INBOX_COLUMNS} FROM message m \
+         JOIN folder f ON f.id = m.folder_id \
+         JOIN account a ON a.id = m.account_id \
+         WHERE {scope} \
+         ORDER BY m.date_utc DESC, m.id DESC LIMIT ? OFFSET ?"
+    );
+    (sql, params)
+}
 
 /// 线程键兜底规则：空串 / NULL 时用 Message-ID，再为空用 `#行号`。
 ///
@@ -272,24 +323,9 @@ impl Store {
 
     /// 统一收件箱：平铺分页查询（每封邮件一行，时间倒序）。
     pub fn list_inbox_messages(&self, query: &InboxQuery) -> Result<Vec<InboxMessage>, StoreError> {
-        let sql = format!(
-            "SELECT {INBOX_COLUMNS} FROM message m \
-             JOIN folder f ON f.id = m.folder_id \
-             JOIN account a ON a.id = m.account_id \
-             WHERE {SCOPE_FILTER} AND (?4 = 0 OR m.is_read = 0) \
-             AND (?5 = 0 OR m.is_flagged = 1) \
-             ORDER BY m.date_utc DESC, m.id DESC LIMIT ?6 OFFSET ?7"
-        );
+        let (sql, params) = flat_list_query(query);
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(rusqlite::params![
-            query.account_id,
-            query.folder_id,
-            query.folder_kind,
-            i64::from(query.unread_only),
-            i64::from(query.flagged_only),
-            query.limit,
-            query.offset,
-        ])?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut items = Vec::new();
         while let Some(row) = rows.next()? {
             items.push(row_to_message(row)?);
@@ -300,44 +336,32 @@ impl Store {
 
     /// 平铺模式下的总条数（配合分页使用）。
     pub fn count_inbox_messages(&self, query: &InboxQuery) -> Result<i64, StoreError> {
+        let (scope, params) = scope_clause(query, true);
         let sql = format!(
             "SELECT COUNT(*) FROM message m \
              JOIN folder f ON f.id = m.folder_id \
-             WHERE {SCOPE_FILTER} AND (?4 = 0 OR m.is_read = 0) \
-             AND (?5 = 0 OR m.is_flagged = 1)"
+             WHERE {scope}"
         );
-        let count: i64 = self.conn().query_row(
-            &sql,
-            rusqlite::params![
-                query.account_id,
-                query.folder_id,
-                query.folder_kind,
-                i64::from(query.unread_only),
-                i64::from(query.flagged_only)
-            ],
-            |row| row.get(0),
-        )?;
+        let count: i64 = self
+            .conn()
+            .query_row(&sql, rusqlite::params_from_iter(params), |row| row.get(0))?;
         Ok(count)
     }
 
     /// 会话线程聚合分页查询（每个账号的同名主题折叠成一行，取最新一封）。
     pub fn list_inbox_threads(&self, query: &InboxQuery) -> Result<Vec<InboxThread>, StoreError> {
+        let (scope, mut params) = scope_clause(query, false);
+        params.push(rusqlite::types::Value::Integer(query.limit));
+        params.push(rusqlite::types::Value::Integer(query.offset));
         let sql = format!(
-            "WITH base AS ({THREAD_BASE} WHERE {SCOPE_FILTER} AND (?5 = 0 OR m.is_flagged = 1)), \
+            "WITH base AS ({THREAD_BASE} WHERE {scope}), \
              ranked AS ({THREAD_RANKED}) \
-             SELECT * FROM ranked WHERE {THREAD_ROW_FILTER} \
-             ORDER BY date_utc DESC, id DESC LIMIT ?6 OFFSET ?7"
+             SELECT * FROM ranked WHERE {} \
+             ORDER BY date_utc DESC, id DESC LIMIT ? OFFSET ?",
+            thread_row_filter(query.unread_only)
         );
         let mut stmt = self.conn().prepare(&sql)?;
-        let mut rows = stmt.query(rusqlite::params![
-            query.account_id,
-            query.folder_id,
-            query.folder_kind,
-            i64::from(query.unread_only),
-            i64::from(query.flagged_only),
-            query.limit,
-            query.offset,
-        ])?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut items = Vec::new();
         while let Some(row) = rows.next()? {
             items.push(row_to_thread(row)?);
@@ -348,22 +372,16 @@ impl Store {
 
     /// 线程模式下的总行数（配合分页使用）。
     pub fn count_inbox_threads(&self, query: &InboxQuery) -> Result<i64, StoreError> {
+        let (scope, params) = scope_clause(query, false);
         let sql = format!(
-            "WITH base AS ({THREAD_BASE} WHERE {SCOPE_FILTER} AND (?5 = 0 OR m.is_flagged = 1)), \
+            "WITH base AS ({THREAD_BASE} WHERE {scope}), \
              ranked AS ({THREAD_RANKED}) \
-             SELECT COUNT(*) FROM ranked WHERE {THREAD_ROW_FILTER}"
+             SELECT COUNT(*) FROM ranked WHERE {}",
+            thread_row_filter(query.unread_only)
         );
-        let count: i64 = self.conn().query_row(
-            &sql,
-            rusqlite::params![
-                query.account_id,
-                query.folder_id,
-                query.folder_kind,
-                i64::from(query.unread_only),
-                i64::from(query.flagged_only)
-            ],
-            |row| row.get(0),
-        )?;
+        let count: i64 = self
+            .conn()
+            .query_row(&sql, rusqlite::params_from_iter(params), |row| row.get(0))?;
         Ok(count)
     }
 
@@ -670,6 +688,110 @@ mod tests {
             is_answered: false,
             is_draft: false,
         }
+    }
+
+    /// 收件箱列表查询必须走索引。
+    ///
+    /// 从前用 `(?1 IS NULL OR m.account_id = ?1)` 的写法，SQLite 只能整表扫；
+    /// 邮件一多，每翻一页都要把全表读一遍。这条测试盯的就是别改回去。
+    #[test]
+    fn 收件箱列表查询走索引不整表扫() {
+        let store = migrated();
+        let a = account(&store, "a@example.com", "#111111");
+        let fa = inbox(&store, a);
+        store
+            .insert_messages(&[message(a, fa, 1, "t1", "<m1@x>", "2026-10-01T00:00:00Z", true)])
+            .expect("插入邮件");
+
+        let query = InboxQuery {
+            account_id: Some(a),
+            ..Default::default()
+        };
+        let (sql, params) = super::flat_list_query(&query);
+        let mut stmt = store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("准备查询计划");
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(params), |row| row.get::<_, String>(3))
+            .expect("取查询计划");
+        let plan = rows
+            .map(|item| item.expect("读查询计划"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        println!("收件箱查询计划：\n{plan}");
+        assert!(!plan.contains("SCAN m"), "不该整表扫邮件表，查询计划是：\n{plan}");
+        assert!(plan.contains("USING INDEX"), "应当用上索引，查询计划是：\n{plan}");
+    }
+
+    /// 标已读、加红旗这类操作不该重写检索行。
+    ///
+    /// `message_fts_au` 以前无条件重建整行，于是每标一封已读都要把全文 trigram 重算一遍；
+    /// 实测 5000 封 × 1.5KB 正文全部标已读要 2.6 秒（5 万封的账号 30 秒量级），
+    /// 而这段时间全进程的库锁一直被占着。这里用「连接累计改动行数」当仪表盯着：
+    /// 只该改 message 一行 + folder 未读数一行。
+    #[test]
+    fn 标已读不重建检索行() {
+        let store = migrated();
+        let a = account(&store, "a@example.com", "#111111");
+        let fa = inbox(&store, a);
+        store
+            .insert_messages(&[message(a, fa, 1, "t1", "<m1@x>", "2026-10-01T00:00:00Z", false)])
+            .expect("插入邮件");
+        let id = store
+            .list_inbox_messages(&InboxQuery {
+                account_id: Some(a),
+                ..Default::default()
+            })
+            .expect("读邮件")[0]
+            .id;
+        store
+            .save_message_body(id, Some("正文里写着 hello world"), None)
+            .expect("存正文");
+
+        let before = store.conn().total_changes();
+        store.set_message_read(id, true).expect("标已读");
+        assert_eq!(
+            store.conn().total_changes() - before,
+            2,
+            "标已读只该改 message 与 folder 各一行，不该顺带重写检索行"
+        );
+    }
+
+    /// 主题变了，检索行要跟着变，且正文不能因为重建而丢掉。
+    #[test]
+    fn 改主之后检索内容跟着变() {
+        let store = migrated();
+        let a = account(&store, "a@example.com", "#111111");
+        let fa = inbox(&store, a);
+        store
+            .insert_messages(&[message(a, fa, 1, "t1", "<m1@x>", "2026-10-01T00:00:00Z", true)])
+            .expect("插入邮件");
+        let id = store
+            .list_inbox_messages(&InboxQuery {
+                account_id: Some(a),
+                ..Default::default()
+            })
+            .expect("读邮件")[0]
+            .id;
+        store
+            .save_message_body(id, Some("正文 hello"), None)
+            .expect("存正文");
+
+        store
+            .conn()
+            .execute("UPDATE message SET subject = '对账单到了' WHERE id = ?1", [id])
+            .expect("改主题");
+        let (subject, body): (String, String) = store
+            .conn()
+            .query_row(
+                "SELECT subject, body_text FROM message_fts WHERE rowid = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("读检索行");
+        assert_eq!(subject, "对账单到了", "主题变了检索行要跟着变");
+        assert_eq!(body, "正文 hello", "重建检索行时正文不该丢");
     }
 
     #[test]

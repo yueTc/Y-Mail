@@ -118,6 +118,11 @@ export function buildReaderDocument(
     translationMode?: "insert" | "replace";
   },
 ): string {
+  // 字体串和字号是拼进 iframe 的 `<style>` 里的：设置若被改出一个 `</style>`，
+  // 后面的东西就会变成正文 HTML，绕过正文清洗（能塞远程图片之类的探测像素）。
+  // 所以先按白名单收紧，收不紧就退回默认值。
+  const fontFamily = safeFontFamily(options.fontFamily);
+  const fontSizePx = safeFontSize(options.fontSizePx);
   const imgSources = options.allowRemoteImages ? "data: cid: http: https:" : "data: cid:";
   const csp = [
     "default-src 'none'",
@@ -139,7 +144,7 @@ export function buildReaderDocument(
     '<meta name="referrer" content="no-referrer">',
     "<style>",
     `html,body{margin:0;padding:0;background:${background};color:${foreground};`,
-    `font-family:${options.fontFamily ?? "'Segoe UI','Microsoft YaHei',system-ui,sans-serif"};font-size:${options.fontSizePx ?? 15}px;line-height:1.6;}`,
+    `font-family:${fontFamily};font-size:${fontSizePx}px;line-height:1.6;}`,
     "body{padding:14px 16px;overflow-wrap:break-word;}",
     `a{color:${link};}`,
     "img{max-width:100%;height:auto;}",
@@ -152,6 +157,35 @@ export function buildReaderDocument(
     `<body>${applyTranslations(contentHtml, options.translations ?? [], options.translationMode ?? "insert")}</body>`,
     "</html>",
   ].join("");
+}
+
+/**
+ * 正文默认字体。
+ */
+export const DEFAULT_READER_FONT_FAMILY = "'Segoe UI','Microsoft YaHei',system-ui,sans-serif";
+
+/**
+ * 把字体串收成"只可能是字体名"的样子。
+ *
+ * 它要被拼进 iframe 的 `<style>`：允许 `<`、`{`、`}`、`;`、`(`、`)` 就等于允许
+ * 提前关掉 `</style>` 再写任意 HTML，正文清洗就被绕过了。收不紧就退回默认字体。
+ */
+export function safeFontFamily(value?: string | null): string {
+  const text = (value ?? "").trim();
+  if (text.length === 0 || text.length > 200) return DEFAULT_READER_FONT_FAMILY;
+  if (!/^[\p{L}\p{N} ,'"_-]+$/u.test(text)) return DEFAULT_READER_FONT_FAMILY;
+  return text;
+}
+
+/**
+ * 字号限制在 10–28 之间，非法值退回 15。
+ */
+export function safeFontSize(value?: number | null): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 15;
+  const rounded = Math.round(value);
+  if (rounded < 10) return 10;
+  if (rounded > 28) return 28;
+  return rounded;
 }
 
 /**

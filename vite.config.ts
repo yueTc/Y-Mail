@@ -26,6 +26,8 @@ export default defineConfig({
   build: {
     // 桌面端只跑在 WebView2（Chromium 内核）上，无需兼容老浏览器。
     target: "chrome120",
-    sourcemap: true,
+    // 生产包不带源码映射：开了会让 dist 多出一个 4.6 MB 的 .js.map，
+    // 而这个包要整个塞进安装程序里；WebView2 的报错本来也看不到映射后的栈。
+    sourcemap: false,
   },
 });

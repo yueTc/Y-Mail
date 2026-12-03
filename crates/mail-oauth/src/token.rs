@@ -281,7 +281,9 @@ async fn request_token(
         .refresh_token
         .filter(|value| !value.trim().is_empty())
         .or_else(|| fallback_refresh.map(str::to_string));
-    let expires_at = parsed.expires_in.map(|secs| now_unix() + secs);
+    // 服务端给的秒数不可信：给个 i64::MAX 直接相加就溢出（debug 下 panic，release 下回绕成负数），
+    // 之后「令牌过期没」的判断会全乱。用饱和加法，越界就当"很久之后过期"。
+    let expires_at = parsed.expires_in.map(|secs| now_unix().saturating_add(secs));
     Ok(TokenSet {
         access_token,
         refresh_token,
@@ -466,6 +468,30 @@ mod tests {
         assert_eq!(tokens.refresh_token.as_deref(), Some("rt-1"));
         assert!(tokens.expires_at.expect("有到期时间") > now_unix());
         assert_eq!(tokens.scope.as_deref(), Some("mail"));
+    }
+
+    #[tokio::test]
+    async fn 过期秒数给到极大值也不会崩() {
+        let port = fake_server(
+            "200 OK",
+            r#"{"access_token":"at-max","expires_in":9223372036854775807}"#,
+        )
+        .await;
+        let endpoint = format!("http://127.0.0.1:{port}/token");
+        let tokens = exchange_code_at(
+            &endpoint,
+            None,
+            "client-1",
+            "code-1",
+            "verifier-1",
+            "http://127.0.0.1:1234/oauth/callback",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("换取成功");
+        // 只要不 panic 就算过；饱和加法会把到期时间钉在 i64::MAX 附近。
+        assert!(tokens.expires_at.expect("有到期时间") > now_unix());
+        assert!(!tokens.is_expired(now_unix(), 60));
     }
 
     #[tokio::test]

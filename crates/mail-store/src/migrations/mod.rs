@@ -115,6 +115,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0018_decision_provider_kind",
         sql: include_str!("sql/0018_decision_provider_kind.sql"),
     },
+    Migration {
+        version: 19,
+        name: "0019_search_fts_trigger_guard",
+        sql: include_str!("sql/0019_search_fts_trigger_guard.sql"),
+    },
 ];
 
 /// 单条迁移的执行结果。
@@ -310,7 +315,13 @@ pub fn migrate(conn: &mut Connection) -> Result<MigrationReport, StoreError> {
     }
 
     Ok(MigrationReport {
-        current_version: supported_max,
+        // 报告里写「现在到底在第几版」：有应用就报最后应用的那版，
+        // 没有应用说明库本来就在最新版。原来一律填 supported_max，
+        // 一旦将来出现"库比代码新"的情况，报告会骗人。
+        current_version: applied_now
+            .last()
+            .map(|outcome| outcome.version)
+            .unwrap_or(supported_max),
         applied: applied_now,
     })
 }
@@ -325,8 +336,8 @@ mod tests {
         let mut store = Store::open_in_memory().expect("打开内存库");
 
         let first = store.run_migrations().expect("首次迁移");
-        assert_eq!(first.applied_count(), 18, "首次应应用 18 条迁移");
-        assert_eq!(first.current_version, 18);
+        assert_eq!(first.applied_count(), 19, "首次应应用 19 条迁移");
+        assert_eq!(first.current_version, 19);
         assert_eq!(first.applied[0].name, "0001_core_bootstrap");
         assert!(!first.applied[0].applied_at.is_empty(), "登记时间不应为空");
 
@@ -335,7 +346,7 @@ mod tests {
 
         assert_eq!(
             store.applied_migration_versions().expect("读取版本"),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         );
     }
 
@@ -402,7 +413,7 @@ mod tests {
         store.run_migrations().expect("升级到三号库");
         assert_eq!(
             store.applied_migration_versions().expect("读取版本"),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         );
 
         // 升级到七号库后，旧账号的授权字段应为空（NULL / 空串），不影响既有数据。
@@ -456,7 +467,7 @@ mod tests {
         store.run_migrations().expect("升级到十二号库");
         assert_eq!(
             store.applied_migration_versions().expect("读取版本"),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         );
 
         // 旧 translate 映射要保留；新增 notification_verify 要能写；非法值仍被拒。
@@ -560,7 +571,7 @@ mod tests {
         store.run_migrations().expect("升级到十三号库");
         assert_eq!(
             store.applied_migration_versions().expect("读取版本"),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         );
 
         let conn = store.raw_connection_for_test();
@@ -796,7 +807,7 @@ mod tests {
         assert_eq!(store.list_ai_model_maps().expect("读取升级后映射"), old_maps);
         assert_eq!(
             store.applied_migration_versions().expect("读取版本"),
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
         );
 
         let conn = store.raw_connection_for_test();
@@ -850,8 +861,8 @@ mod tests {
 
     #[test]
     fn 迁移清单与校验和的基本性质() {
-        assert_eq!(MIGRATIONS.len(), 18);
-        assert_eq!(supported_version(), 18);
+        assert_eq!(MIGRATIONS.len(), 19);
+        assert_eq!(supported_version(), 19);
         assert_eq!(checksum("abc"), checksum("abc"));
         assert_ne!(checksum("abc"), checksum("abd"));
     }

@@ -25,6 +25,11 @@ use super::{
 const MAX_LINE: usize = 8 * 1024 * 1024;
 /// 一条应答里累计内容上限。
 const MAX_TOTAL: usize = 32 * 1024 * 1024;
+/// 一条命令的整串应答最多攒多少字节。
+///
+/// `MAX_TOTAL` 只管单条逻辑行；服务器可以一直发不带命令标签的行，
+/// 原来的写法会把这些行全塞进 Vec 里，内存没有上限。
+const MAX_REPLY_TOTAL: usize = 64 * 1024 * 1024;
 /// 单封邮件原文上限（32 MiB，与解析层一致）。
 const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// 自报身份用的客户端名。
@@ -615,6 +620,7 @@ impl ImapClient {
     async fn read_auth_reply(&mut self, tag: &str) -> Result<CommandReply, ConnectionError> {
         let prefix = format!("{tag} ");
         let mut lines = Vec::new();
+        let mut buffered = 0usize;
         loop {
             let line = read_response(&mut self.stream, MAX_LINE, MAX_TOTAL).await?;
             if line.starts_with(prefix.as_bytes()) {
@@ -636,6 +642,12 @@ impl ImapClient {
             }
             if line.starts_with(b"* BYE") {
                 return Err(ConnectionError::rejected("服务器中断了连接"));
+            }
+            buffered = buffered.saturating_add(line.len());
+            if buffered > MAX_REPLY_TOTAL {
+                return Err(ConnectionError::protocol(
+                    "服务器一直发数据却不说命令结束，已中止",
+                ));
             }
             lines.push(line);
         }
@@ -693,6 +705,7 @@ impl ImapClient {
     async fn read_until_tag(&mut self, tag: &str) -> Result<CommandReply, ConnectionError> {
         let prefix = format!("{tag} ");
         let mut lines = Vec::new();
+        let mut buffered = 0usize;
         loop {
             let line = read_response(&mut self.stream, MAX_LINE, MAX_TOTAL).await?;
             if line.starts_with(prefix.as_bytes()) {
@@ -710,6 +723,12 @@ impl ImapClient {
             }
             if line.starts_with(b"* BYE") {
                 return Err(ConnectionError::rejected("服务器中断了连接"));
+            }
+            buffered = buffered.saturating_add(line.len());
+            if buffered > MAX_REPLY_TOTAL {
+                return Err(ConnectionError::protocol(
+                    "服务器一直发数据却不说命令结束，已中止",
+                ));
             }
             lines.push(line);
         }
@@ -908,11 +927,16 @@ fn is_change_line(line: &[u8]) -> bool {
     let Some(rest) = line.strip_prefix(b"* ") else {
         return false;
     };
-    let upper = String::from_utf8_lossy(rest).to_ascii_uppercase();
-    upper.contains(" EXISTS")
-        || upper.contains(" EXPUNGE")
-        || upper.contains(" FETCH")
-        || upper.contains(" RECENT")
+    // 只认「序号/关键字打头」的形状：原来对整行做子串查找，
+    // 一封正文里写着 " EXISTS" 的 FETCH 应答也会被当成"有新邮件"。
+    let text = String::from_utf8_lossy(rest);
+    let text = text
+        .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == ' ')
+        .trim_start()
+        .to_ascii_uppercase();
+    ["EXISTS", "EXPUNGE", "FETCH", "RECENT"]
+        .iter()
+        .any(|keyword| text.starts_with(keyword))
 }
 
 fn build_envelope(items: &[Value]) -> Envelope {
@@ -968,4 +992,23 @@ fn needs_reselect(detail: &str) -> bool {
         || text.contains("mailbox not selected")
         || text.contains("no mailbox selected")
         || text.contains("not selected")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_change_line;
+
+    #[test]
+    fn 只在编号打头时才算发生变化() {
+        assert!(is_change_line(b"* 5 EXISTS"));
+        assert!(is_change_line(b"* 3 EXPUNGE"));
+        assert!(is_change_line(b"* 2 FETCH (UID 7)"));
+        assert!(is_change_line(b"* 1 RECENT"));
+        // 应答里"提到"关键字不算变化，否则读一封信就误报有新邮件。
+        assert!(!is_change_line(
+            b"* OK [PERMANENTFLAGS (\\Seen)] last time EXISTS"
+        ));
+        assert!(!is_change_line(b"* LIST () \"/\" INBOX"));
+        assert!(!is_change_line(b"a001 OK done"));
+    }
 }

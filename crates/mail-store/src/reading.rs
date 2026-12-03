@@ -201,13 +201,17 @@ impl Store {
     }
 
     /// 写入或更新一封邮件的正文缓存，并把正文状态标为就绪。
+    ///
+    /// 正文与状态必须一起落地：只写了正文没标状态，界面会一直显示"正在取正文"，
+    /// 下次还会重复抓一遍。
     pub fn save_message_body(
         &self,
         message_id: i64,
         text_plain: Option<&str>,
         html_sanitized: Option<&str>,
     ) -> Result<(), StoreError> {
-        self.conn().execute(
+        let tx = self.conn().unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO message_body (message_id, text_plain, html_sanitized, fetched_at)
              VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
              ON CONFLICT(message_id) DO UPDATE SET
@@ -216,7 +220,13 @@ impl Store {
                  fetched_at = excluded.fetched_at",
             rusqlite::params![message_id, text_plain, html_sanitized],
         )?;
-        self.set_message_body_state(message_id, BodyState::Ready)?;
+        tx.execute(
+            "UPDATE message SET body_state = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            rusqlite::params![message_id, BodyState::Ready.as_str()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

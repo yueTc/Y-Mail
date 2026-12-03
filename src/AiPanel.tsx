@@ -90,18 +90,6 @@ function featureMapFor(maps: AiModelMap[], fn: AiFunction): AiModelMap | undefin
   return maps.find((item) => item.function === fn);
 }
 
-/** 粗略判断站点是不是本机服务：本机 Ollama 或回环地址都算本地。 */
-function providerIsLocal(provider: AiProvider | undefined): boolean {
-  if (!provider) return false;
-  if (provider.kind === "ollama") return true;
-  try {
-    const host = new URL(provider.baseUrl).hostname.toLowerCase();
-    return host === "localhost" || host === "127.0.0.1" || host === "::1";
-  } catch {
-    return false;
-  }
-}
-
 /** AI 设置页对外接口。
  *
  * 通知智能识别开关的落盘统一交给外层设置页，避免设置页和这里各存一份互相覆盖。
@@ -449,7 +437,9 @@ export default function AiPanel({ notifyAiEnabled, onNotifyAiEnabledChange }: Ai
         providerLabel: classifyProvider.label,
         host: hostOf(classifyProvider.baseUrl),
         model,
-        local: providerIsLocal(classifyProvider),
+        // 本地与否只认后端判定：类型选成 Ollama、地址却填远程域名时，
+        // 前端自己猜会把"内容不离开这台电脑"这句谎话摆到用户面前。
+        local: classifyProvider.local,
       });
     },
     [classifyDraft.model, classifyDraft.providerId, classifyProvider],
@@ -828,7 +818,8 @@ export default function AiPanel({ notifyAiEnabled, onNotifyAiEnabledChange }: Ai
       setVerifyRisk({
         providerLabel: verifyProvider.label,
         model: verifyDraft.model.trim() || verifyProvider.defaultModel,
-        local: providerIsLocal(verifyProvider),
+        // 本地与否只认后端判定，理由同邮件分类的确认弹窗。
+        local: verifyProvider.local,
       });
     },
     [onNotifyAiEnabledChange, verifyDraft.model, verifyDraft.providerId, verifyProvider],
@@ -872,7 +863,8 @@ export default function AiPanel({ notifyAiEnabled, onNotifyAiEnabledChange }: Ai
     setLatencyRisk({
       providerLabel: verifyProvider.label,
       model: verifyDraft.model.trim() || verifyProvider.defaultModel,
-      local: providerIsLocal(verifyProvider),
+      // 本地与否只认后端判定，理由同邮件分类的确认弹窗。
+      local: verifyProvider.local,
     });
   }, [verifyDraft.model, verifyDraft.providerId, verifyProvider]);
 

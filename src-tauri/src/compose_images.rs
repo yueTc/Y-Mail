@@ -122,6 +122,18 @@ pub async fn read_inline_image(path: String) -> Result<InlineImageDto, CommandEr
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "图片".to_string());
     tauri::async_runtime::spawn_blocking(move || {
+        // 先把大小卡在门外：原来是整个文件读进内存才发现超标，几百 MB 的视频改名成 .png 就能把进程撑爆。
+        let meta = std::fs::metadata(&source)
+            .map_err(|error| CommandError::input(format!("图片读不了：{error}")))?;
+        if !meta.is_file() {
+            return Err(CommandError::input("这个路径不是图片文件"));
+        }
+        if meta.len() > mail_mime::MAX_INLINE_IMAGE_BYTES as u64 {
+            return Err(CommandError::input(format!(
+                "图片太大了（超过 {} MB），请先压缩再插入",
+                mail_mime::MAX_INLINE_IMAGE_BYTES / 1024 / 1024
+            )));
+        }
         let bytes =
             std::fs::read(&source).map_err(|error| CommandError::input(format!("读取图片失败：{error}")))?;
         to_dto(source, filename, bytes)

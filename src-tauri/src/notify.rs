@@ -372,16 +372,37 @@ async fn identify_verification(app: &AppHandle, item: &NewMailEvent) -> Option<V
 }
 
 /// 把识别结果排成通知正文的两行：第一行优先放验证码，第二行放验证链接。
+///
+/// 链接只露域名，不把整条网址铺在通知里：通知面板宽度有限，长链接会被截成看不清的尾巴，
+/// 而用户点之前真正该看的就是「要跳到哪个站」。完整地址可以点开邮件再看。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn verification_lines(finding: &VerificationFinding) -> (String, String) {
     match (
         finding.code.as_deref().map(|code| format!("验证码：{code}")),
-        finding.link.as_deref().map(|link| format!("验证链接：{link}")),
+        finding
+            .link
+            .as_deref()
+            .map(|link| format!("验证链接：{}", link_display(link))),
     ) {
         (Some(code), Some(link)) => (code, link),
         (Some(code), None) => (code, String::new()),
         (None, Some(link)) => (link, String::new()),
         (None, None) => (String::new(), String::new()),
+    }
+}
+
+/// 从一条链接里取出来给用户看的域名部分；取不出来就原样返回。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn link_display(link: &str) -> String {
+    let without_scheme = link.split_once("://").map(|(_, rest)| rest).unwrap_or(link);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(without_scheme);
+    if host.trim().is_empty() {
+        link.to_string()
+    } else {
+        host.to_string()
     }
 }
 
@@ -791,8 +812,9 @@ fn show_system_notification(app: &AppHandle, title: String, body: String, _messa
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_drain_enabled, classify_retry_ready, safe_action_value, should_pop_system_notification,
-        should_run_verification, take_classify_batch, verification_lines, SafeAction,
+        classify_drain_enabled, classify_retry_ready, link_display, safe_action_value,
+        should_pop_system_notification, should_run_verification, take_classify_batch, verification_lines,
+        SafeAction,
     };
     #[cfg(windows)]
     use super::{notification_display_name, DEFAULT_NOTIFICATION_NAME};
@@ -1072,7 +1094,7 @@ mod tests {
         };
         let (first, second) = verification_lines(&finding);
         assert_eq!(first, "验证码：123456");
-        assert_eq!(second, "验证链接：https://example.com/verify");
+        assert_eq!(second, "验证链接：example.com");
     }
 
     #[test]
@@ -1093,8 +1115,21 @@ mod tests {
             link: Some("https://example.com/x".to_string()),
         };
         let (first, second) = verification_lines(&finding);
-        assert_eq!(first, "验证链接：https://example.com/x");
+        assert_eq!(first, "验证链接：example.com");
         assert_eq!(second, "");
+    }
+
+    #[test]
+    fn 通知里只露域名不铺整条网址() {
+        assert_eq!(link_display("https://example.com/verify?t=abc#x"), "example.com");
+        assert_eq!(link_display("http://mail.163.com/x/y"), "mail.163.com");
+        assert_eq!(
+            link_display("https://sub.example.com:8443/a"),
+            "sub.example.com:8443"
+        );
+        // 畸形输入原样返回，不 panic
+        assert_eq!(link_display(""), "");
+        assert_eq!(link_display("example.com/verify"), "example.com");
     }
 
     #[test]

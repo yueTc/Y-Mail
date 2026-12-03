@@ -362,22 +362,35 @@ fn transform_img_tag(input: &str, mut transform: impl FnMut(&str) -> Option<Stri
     out
 }
 
-/// 找到大小写不敏感的 `<img` 起始位置（后面必须是空白、`>` 或 `/`）。
-fn find_img_start(input: &str) -> Option<usize> {
-    let lower = input.to_ascii_lowercase();
-    let mut from = 0usize;
-    while let Some(found) = lower[from..].find("<img") {
-        let index = from + found;
-        let next = lower.as_bytes().get(index + 4).copied();
-        if matches!(
-            next,
-            None | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'>') | Some(b'/')
-        ) {
-            return Some(index);
+/// 找大小写不敏感的标签前缀（后面必须是空白、`>` 或 `/`）。
+///
+/// 按字节滑窗逐个比较。**不要**改回"先 `to_ascii_lowercase()` 再 `find`"：
+/// 那样每找一个 `<img` 都要复制一份剩余正文，整个消毒过程会退化成 O(n²)
+/// （实测 8000 个 `<img>`、88KB 正文要 3.1 秒，32MB 上限下就是分钟级卡顿）。
+fn find_tag_prefix(input: &str, prefix: &[u8]) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.len() < prefix.len() {
+        return None;
+    }
+    let last = bytes.len() - prefix.len();
+    let mut index = 0usize;
+    while index <= last {
+        if bytes[index..index + prefix.len()].eq_ignore_ascii_case(prefix) {
+            match bytes.get(index + prefix.len()).copied() {
+                None | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'>') | Some(b'/') => {
+                    return Some(index)
+                }
+                _ => {}
+            }
         }
-        from = index + 4;
+        index += 1;
     }
     None
+}
+
+/// 找到大小写不敏感的 `<img` 起始位置（后面必须是空白、`>` 或 `/`）。
+fn find_img_start(input: &str) -> Option<usize> {
+    find_tag_prefix(input, b"<img")
 }
 
 /// 找到标签结束的 `>`；引号内的 `>` 不算结束。
@@ -420,6 +433,14 @@ fn find_attribute<'a>(tag: &'a str, name: &str) -> Option<AttributeSpan<'a>> {
             cursor += 1;
         }
         let name_end = cursor;
+        if name_end == name_start {
+            // 这一步的字节既不是属性名字节，也不是空白 / `>` / `/` / `=`。
+            // 典型是 `<img <x>`、`<img "a">`、`<img @>` 这类畸形标签里的 `<`、`"`、`@`。
+            // 必须无条件前进一格，否则游标不动、下面的 `continue` 会变成死循环
+            // （一封正文含 `<img <x>` 的邮件就能把收信线程永久卡在 100% CPU）。
+            cursor += 1;
+            continue;
+        }
         let attr_name = &tag[name_start..name_end];
         cursor = skip_whitespace(bytes, cursor);
         if bytes.get(cursor) != Some(&b'=') {
@@ -566,10 +587,30 @@ fn sanitize_declaration(declaration: &str) -> Option<String> {
     if DANGEROUS_CSS_TOKENS.iter().any(|token| canonical.contains(token)) {
         return None;
     }
+    if hides_content(&name, &canonical) {
+        return None;
+    }
     if !css_functions_are_safe(&canonical) {
         return None;
     }
     Some(format!("{name}:{value}"))
+}
+
+/// 判断一条声明是不是"纯隐藏"写法。
+///
+/// `display:none`、`opacity:0`、`font-size:0` 在邮件正文里只剩一个用处：把内容藏起来。
+/// 藏起来的内容自己看不见，却能盖住「远程图片已拦截」这类提示，所以整条丢掉。
+/// 参数是已经去掉空白、转成小写的值。
+fn hides_content(name: &str, canonical_value: &str) -> bool {
+    match name {
+        "display" => canonical_value == "none",
+        "opacity" => canonical_value
+            .parse::<f32>()
+            .map(|number| number <= 0.05)
+            .unwrap_or(false),
+        "font-size" => matches!(canonical_value, "0" | "0px" | "0pt" | "0em" | "0rem"),
+        _ => false,
+    }
 }
 
 /// 值里出现的函数只能是白名单里的（`rgb(...)`、`calc(...)` 等）。
@@ -828,38 +869,12 @@ fn is_safe_selector(selector: &str) -> bool {
 
 /// 找 `<style`（大小写不敏感，后面必须是空白 / `/` / `>`）。
 fn find_style_start(input: &str) -> Option<usize> {
-    let lower = input.to_ascii_lowercase();
-    let mut from = 0usize;
-    while let Some(found) = lower[from..].find("<style") {
-        let index = from + found;
-        let next = lower.as_bytes().get(index + 6).copied();
-        if matches!(
-            next,
-            None | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/') | Some(b'>')
-        ) {
-            return Some(index);
-        }
-        from = index + 6;
-    }
-    None
+    find_tag_prefix(input, b"<style")
 }
 
-/// 找 `</style`（大小写不敏感，后面必须是空白 / `>`），返回相对下标。
+/// 找 `</style`（大小写不敏感，后面必须是空白 / `/` / `>`），返回相对下标。
 fn find_style_close(input: &str) -> Option<usize> {
-    let lower = input.to_ascii_lowercase();
-    let mut from = 0usize;
-    while let Some(found) = lower[from..].find("</style") {
-        let index = from + found;
-        let next = lower.as_bytes().get(index + 7).copied();
-        if matches!(
-            next,
-            None | Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'>')
-        ) {
-            return Some(index);
-        }
-        from = index + 7;
-    }
-    None
+    find_tag_prefix(input, b"</style")
 }
 
 /// 把 `<style>` 块摘出来单独清洗，返回「去掉样式块的 HTML」与「清洗后的样式」。
@@ -878,7 +893,11 @@ fn extract_style_blocks(input: &str) -> (String, Vec<String>) {
         };
         let content_start = start + tag_end + 1;
         let Some(close) = find_style_close(&rest[content_start..]) else {
-            styles.push(sanitize_stylesheet(&rest[content_start..]));
+            // `<style>` 没闭合：这种畸形邮件里，后面那些内容大概率是正文而不是样式表。
+            // 原来的做法是整段当 CSS 洗一遍再丢掉，结果是「正文凭空消失」；
+            // 现在丢掉残缺的 `<style` 开头，剩下的按普通 HTML 交给后面的清洗，
+            // 最坏结果是正文里多出一段看得见的 CSS 文本，但正文不会没。
+            out.push_str(&rest[content_start..]);
             break;
         };
         let content_end = content_start + close;
@@ -1054,6 +1073,67 @@ mod tests {
         assert!(html.contains("cid:abc"));
         assert!(!html.contains("<img src=\"http://a/b.png\""));
     }
+
+    /// 回归：`<img` 后面出现既不是属性名、也不是空白 / `>` / `/` / `=` 的字节时，
+    /// 属性扫描游标必须前进。以前这里会无限循环，一封正文含 `<img <x>` 的邮件
+    /// 就能把收信线程永久卡在 100% CPU（收信解析路径上就会调 sanitize_html）。
+    #[test]
+    fn 畸形图片标签不会卡死() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let inputs = [
+            r#"<img <x>"#,
+            r#"<img "a">"#,
+            r#"<img @>"#,
+            r#"<img 中文="1">"#,
+            r#"<p><img <x>正文还在</p>"#,
+        ];
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for input in inputs {
+                let result = super::sanitize_html(input);
+                if tx.send(result).is_err() {
+                    return;
+                }
+            }
+        });
+        for index in 0..5 {
+            let received = rx.recv_timeout(Duration::from_secs(5));
+            assert!(
+                received.is_ok(),
+                "第 {} 个畸形标签把消毒器卡死了（5 秒没返回）",
+                index + 1
+            );
+        }
+    }
+
+    #[test]
+    fn 畸形标签之后的正文不会丢() {
+        let (html, _) = sanitize_html(r#"<img <x>正文还在"#);
+        assert!(html.contains("正文还在"), "{html}");
+    }
+
+    /// 回归：`<img` 的查找必须是线性的。
+    /// 旧实现每次调用都复制一份余正文转小写，8000 个 `<img>`（约 88KB）要 3.1 秒；
+    /// 改成正向滑窗后同样的输入只要几毫秒。阈值放宽到 2 秒，只用来区分量级。
+    #[test]
+    fn 大量图片的消毒耗时是线性的() {
+        let mut input = String::with_capacity(8000 * 11);
+        for _ in 0..8000 {
+            input.push_str("<img src=x>");
+        }
+        let started = std::time::Instant::now();
+        let (html, blocked) = sanitize_html(&input);
+        let elapsed = started.elapsed();
+
+        assert_eq!(blocked, 0, "内联 src=x 不是远程地址，不该计入拦截数");
+        assert_eq!(html.matches("<img").count(), 8000);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "8000 个 img 消毒用了 {elapsed:?}，说明又退化成平方级了"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1071,6 +1151,20 @@ mod css_tests {
         assert!(!cleaned.to_ascii_lowercase().contains("url("), "{cleaned}");
         assert!(!cleaned.to_ascii_lowercase().contains("position"), "{cleaned}");
         assert!(!cleaned.to_ascii_lowercase().contains("behavior"), "{cleaned}");
+    }
+
+    #[test]
+    fn 隐身样式会被丢掉() {
+        let cleaned =
+            sanitize_style_attribute("display:none; opacity:0; font-size:0; display:block; color:#333")
+                .expect("应保留正常声明");
+        let lower = cleaned.to_ascii_lowercase();
+        assert!(!lower.contains("display:none"), "{cleaned}");
+        assert!(!lower.contains("opacity:0"), "{cleaned}");
+        assert!(!lower.contains("font-size:0"), "{cleaned}");
+        assert!(lower.contains("color:#333"), "{cleaned}");
+        // display:block 是正常排版用法，不能跟着 display:none 一起被误杀。
+        assert!(lower.contains("display:block"), "{cleaned}");
     }
 
     #[test]
@@ -1095,6 +1189,12 @@ mod css_tests {
         assert!(!css.contains("@import"), "{css}");
         assert!(!css.to_ascii_lowercase().contains("url("), "{css}");
         assert!(!css.contains("-moz-binding"), "{css}");
+    }
+
+    #[test]
+    fn 样式块没闭合时正文不会丢掉() {
+        let (html, _) = sanitize_html("<style>p{color:red}<p>正文还在</p>");
+        assert!(html.contains("正文还在"), "{html}");
     }
 
     #[test]

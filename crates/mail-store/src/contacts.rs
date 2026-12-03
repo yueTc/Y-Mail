@@ -164,6 +164,46 @@ fn row_to_contact(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredContact> {
     })
 }
 
+/// 在一个连接（或事务）上登记一位联系人，来源记为自动。
+///
+/// 单条写入与批量写入共用这一段：批量时传事务进来，整批只提交一次。
+fn upsert_contact_on(conn: &rusqlite::Connection, name: &str, email: &str) -> Result<(), StoreError> {
+    let email = email.trim();
+    if email.is_empty() {
+        return Ok(());
+    }
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM contact WHERE lower(email) = lower(?1)",
+            params![email],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match existing {
+        Some(id) => {
+            conn.execute(
+                "UPDATE contact SET \
+                     name = CASE WHEN ?2 = '' THEN name \
+                                 WHEN source = 'manual' THEN name \
+                                 WHEN hidden = 1 THEN name ELSE ?2 END, \
+                     last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE id = ?1",
+                params![id, name.trim()],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "INSERT INTO contact (email, name, source, hidden, last_used_at, created_at, updated_at) \
+                 VALUES (?1, ?2, 'auto', 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
+                         strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![email, name.trim()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// 按关键字列联系人；`scope` 决定看正常列表还是「已隐藏」列表。
     ///
@@ -373,40 +413,21 @@ impl Store {
     ///
     /// 两条铁律：不覆盖手动记录的名字；不把已经藏起来的记录重新放出来。
     pub fn upsert_contact(&self, name: &str, email: &str) -> Result<(), StoreError> {
-        let email = email.trim();
-        if email.is_empty() {
-            return Ok(());
-        }
-        match self.contact_id_by_email(email)? {
-            Some(id) => {
-                self.conn().execute(
-                    "UPDATE contact SET \
-                         name = CASE WHEN ?2 = '' THEN name \
-                                     WHEN source = 'manual' THEN name \
-                                     WHEN hidden = 1 THEN name ELSE ?2 END, \
-                         last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
-                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
-                     WHERE id = ?1",
-                    params![id, name.trim()],
-                )?;
-            }
-            None => {
-                self.conn().execute(
-                    "INSERT INTO contact (email, name, source, hidden, last_used_at, created_at, updated_at) \
-                     VALUES (?1, ?2, 'auto', 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
-                             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    params![email, name.trim()],
-                )?;
-            }
-        }
-        Ok(())
+        upsert_contact_on(self.conn(), name, email)
     }
 
     /// 批量登记；跳过已隐藏的行由 `upsert_contact` 自己保证。
+    ///
+    /// 整批一个事务：一次收信可能带上百个地址，逐条写就是上百次隐式提交。
     pub fn upsert_contacts(&self, people: &[(String, String)]) -> Result<(), StoreError> {
-        for (name, email) in people {
-            self.upsert_contact(name, email)?;
+        if people.is_empty() {
+            return Ok(());
         }
+        let tx = self.conn().unchecked_transaction()?;
+        for (name, email) in people {
+            upsert_contact_on(&tx, name, email)?;
+        }
+        tx.commit()?;
         Ok(())
     }
     /// 批量导入联系人：整批放在一个事务里，要么全成要么全回滚。

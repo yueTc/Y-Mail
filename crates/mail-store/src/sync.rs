@@ -836,6 +836,19 @@ impl Store {
         Ok(total.unwrap_or(0))
     }
 
+    /// 账号下邮件的总条数与总体积（字节），一条语句算完。
+    ///
+    /// 收信每批都要拿这两个数去比容量上限，分成两次查等于扫两遍；
+    /// 这里合成一条，配合 `idx_message_account_size` 覆盖索引，整个查询从回表读变成只读索引。
+    pub fn account_message_totals(&self, account_id: i64) -> Result<(i64, i64), StoreError> {
+        let totals: (i64, i64) = self.conn().query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM message WHERE account_id = ?1",
+            [account_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(totals)
+    }
+
     /// 新建一条同步任务，返回主键。
     pub fn create_sync_job(
         &self,

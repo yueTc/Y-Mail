@@ -43,15 +43,24 @@ impl Value {
     }
 }
 
+/// 括号最多套多少层。服务器回一串 `((((...` 就能把递归打穿栈，
+/// 所以超过这个深度直接判解析失败（真实邮件不会套这么深）。
+const MAX_NESTING_DEPTH: usize = 32;
+
 /// 字节级下降解析器。
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
+        Self {
+            bytes,
+            pos: 0,
+            depth: 0,
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -110,11 +119,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_list(&mut self) -> Option<Value> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return None;
+        }
         self.eat(b'(');
+        self.depth += 1;
         let mut items = Vec::new();
         loop {
             self.skip_ws();
             if self.eat(b')') {
+                self.depth -= 1;
                 return Some(Value::List(items));
             }
             items.push(self.parse_value()?);
@@ -403,4 +417,23 @@ pub(crate) fn quote_imap_string(value: &str) -> Result<String, ConnectionError> 
     }
     let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
     Ok(format!("\"{escaped}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 括号套太深时直接判解析失败() {
+        // 服务器回一串左括号就够了，不需要闭合 —— 旧写法会一路递归把栈打穿。
+        let deep = "(".repeat(500);
+        let mut parser = Parser::new(deep.as_bytes());
+        assert!(parser.parse_value().is_none(), "深嵌套应当解析失败");
+
+        let mut parser = Parser::new(b"(1 (2 (3)))");
+        assert!(
+            matches!(parser.parse_value(), Some(Value::List(_))),
+            "正常嵌套仍要解析成功"
+        );
+    }
 }

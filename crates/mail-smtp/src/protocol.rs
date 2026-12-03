@@ -219,10 +219,12 @@ pub(crate) async fn read_reply(stream: &mut Stream) -> Result<Reply, ConnectionE
     let mut code = 0u16;
     loop {
         let line = read_crlf_line(stream, 8192).await?;
-        if line.len() < 3 {
-            return Err(ConnectionError::protocol("服务器应答格式无法识别"));
-        }
-        let parsed: u16 = line[..3]
+        // `line[..3]` 会按字节切：服务器回一行「12中」时第 3 个字节是汉字的一半，
+        // 直接 panic 把收信线程带走。这里按字符取，取得不够就当格式错误。
+        let code_text = line
+            .get(..3)
+            .ok_or_else(|| ConnectionError::protocol("服务器应答格式无法识别"))?;
+        let parsed: u16 = code_text
             .parse()
             .map_err(|_| ConnectionError::protocol("服务器应答格式无法识别"))?;
         if code == 0 {

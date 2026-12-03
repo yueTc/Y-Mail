@@ -73,11 +73,14 @@ pub fn prepare_migration(
     if !new_dir.is_absolute() {
         return Err("新数据目录要填完整路径，例如 D:\\邮件".to_string());
     }
+    ensure_local_data_dir(new_dir, "新数据目录")?;
     fs::create_dir_all(new_dir)
         .map_err(|error| format!("新数据目录没法创建（{}）：{error}", new_dir.display()))?;
 
     let active_dir = canonicalize_existing(active_dir, "当前数据目录")?;
     let new_dir = canonicalize_existing(new_dir, "新数据目录")?;
+    // 规范化之后再拦一次：`D:\Windows\..\Windows` 这种写法只有拼完之后才看得出进了系统目录。
+    ensure_local_data_dir(&new_dir, "新数据目录")?;
     ensure_not_nested(&active_dir, &new_dir)?;
     ensure_writable(&new_dir)?;
 
@@ -322,6 +325,62 @@ fn ensure_not_nested(left: &Path, right: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 数据目录必须是「本机磁盘上的一个普通文件夹」。
+///
+/// 拦三样东西：
+/// 1. 网络共享 / 设备路径。Windows 下 `\\server\share` 也是「绝对路径」，一旦被当数据目录，
+///    应用会主动向那台机器发起 SMB 认证（把当前用户的 NetNTLMv2 摘要送出去），整库也搬到远端；
+/// 2. 盘符根。选 `D:\` 就等于在整个盘上撒文件，清理阶段更是危险；
+/// 3. 系统目录。往 `C:\Windows`、`Program Files` 里写数据库，权限和卸载都成问题。
+///
+/// 只看路径形态，不碰文件系统，所以目录还不存在时也能先拦一道。
+pub fn ensure_local_data_dir(path: &Path, label: &str) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{label}要填完整路径，例如 D:\\邮件"));
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if let Some(Component::Prefix(prefix)) = path.components().next() {
+            // 注意：`Prefix::VerbatimDisk`（`\\?\C:\...`）是标准库 canonicalize 的返回形态，
+            // 本地盘必须放行，否则规范化之后的合法路径会被自己拦下。
+            let blocked = matches!(
+                prefix.kind(),
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..) | Prefix::Verbatim(..)
+            );
+            if blocked {
+                return Err(format!(
+                    "{label}必须放在本机磁盘上：网络共享（\\\\服务器\\共享）和设备路径不能当数据目录"
+                ));
+            }
+        }
+    }
+    if path.parent().is_none() {
+        return Err(format!(
+            "{label}不能直接用磁盘根目录，请在根目录下面新建一个文件夹"
+        ));
+    }
+    for (key, name) in [
+        ("SystemRoot", "Windows 系统目录"),
+        ("windir", "Windows 系统目录"),
+        ("ProgramFiles", "程序安装目录"),
+        ("ProgramFiles(x86)", "程序安装目录"),
+        ("ProgramData", "系统公共数据目录"),
+    ] {
+        let Ok(value) = std::env::var(key) else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            continue;
+        }
+        let protected = PathBuf::from(value);
+        if path.starts_with(&protected) {
+            return Err(format!("{label}不能放在{name}里，请换一个自己的文件夹"));
+        }
+    }
+    Ok(())
+}
+
 // ============================ 旧数据目录清理 ============================
 
 /// 清理旧目录时允许删除的固定目录名（相对旧目录）。
@@ -406,13 +465,21 @@ fn cleanup_blocked(old_dir: &Path, active_dir: &Path) -> Option<String> {
     if !old_dir.exists() {
         return Some("旧数据目录不存在，跳过清理".to_string());
     }
-    if is_filesystem_root(old_dir) {
+    // 先规范化再判断。junction / 符号链接指向盘符根时，只有规范化后的路径才看得出危险；
+    // 原来先用原路径判「是不是根」、到删除时才规范化，等于给了 junction 一条缝。
+    let old = fs::canonicalize(old_dir).unwrap_or_else(|_| old_dir.to_path_buf());
+    if is_filesystem_root(&old) {
         return Some(format!(
             "旧数据目录是盘符根目录（{}），为避免误删跳过清理",
-            old_dir.display()
+            old.display()
         ));
     }
-    let old = fs::canonicalize(old_dir).unwrap_or_else(|_| old_dir.to_path_buf());
+    if !looks_like_data_dir(&old) {
+        return Some(format!(
+            "{} 里没找到本应用的数据文件，为安全起见跳过清理",
+            old.display()
+        ));
+    }
     let active = fs::canonicalize(active_dir).unwrap_or_else(|_| active_dir.to_path_buf());
     if old == active {
         return Some("待清理目录就是当前生效目录，跳过清理".to_string());
@@ -421,6 +488,19 @@ fn cleanup_blocked(old_dir: &Path, active_dir: &Path) -> Option<String> {
         return Some("当前生效目录在待清理目录里面，跳过清理".to_string());
     }
     None
+}
+
+/// 这个目录像不像本应用的数据目录：必须有本应用写下的固定文件名。
+///
+/// 为什么要问这一句：待清理路径是从 `settings.json` 里读出来的，明文、同用户可写。
+/// 别人改一行就能让应用下次启动去删一个同名子目录；先确认"这真是我们的目录"，
+/// 才把删除清单拿出来。判据只用本应用特有的文件名（`settings.json` / `ymail.db`），
+/// 不能拿 `logs`、`downloads` 这种谁家都有的目录名当证据。
+fn looks_like_data_dir(dir: &Path) -> bool {
+    if dir.join("settings.json").is_file() || dir.join(DATABASE_NAME).is_file() {
+        return true;
+    }
+    DATABASE_SIDECARS.iter().any(|name| dir.join(name).is_file())
 }
 
 /// 是不是盘符根目录 / 文件系统根（例如 `E:\`、`/`）。
@@ -479,8 +559,8 @@ pub fn directory_size_bytes(root: &Path) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup_old_data_dir, copy_planned_files, directory_size_bytes, is_filesystem_root,
-        prepare_migration, verify_database_file, MigrationStart,
+        cleanup_old_data_dir, copy_planned_files, directory_size_bytes, ensure_local_data_dir,
+        is_filesystem_root, prepare_migration, verify_database_file, MigrationStart,
     };
 
     fn write(path: &std::path::Path, content: &[u8]) {
@@ -679,5 +759,66 @@ mod tests {
         let outcome = cleanup_old_data_dir(&gone, &active);
         assert!(outcome.removed.is_empty());
         assert!(!outcome.skipped.is_empty(), "不存在的目录要说明为什么跳过");
+    }
+
+    #[test]
+    fn cleanup_skips_dir_that_is_not_ours() {
+        let root = tempfile::tempdir().expect("临时目录");
+        // 别人的目录：里面有同名子目录，但没有本应用的任何标记文件。
+        let foreign = root.path().join("别人的目录");
+        std::fs::create_dir_all(foreign.join("logs")).expect("建目录");
+        std::fs::create_dir_all(foreign.join("downloads")).expect("建目录");
+        let active = root.path().join("active");
+        std::fs::create_dir_all(&active).expect("建新目录");
+
+        let outcome = cleanup_old_data_dir(&foreign, &active);
+        assert!(outcome.removed.is_empty(), "不认识目录就一个都不能删");
+        assert!(
+            outcome
+                .skipped
+                .iter()
+                .any(|reason| reason.contains("没找到本应用的数据文件")),
+            "要说明原因：{:?}",
+            outcome.skipped
+        );
+        assert!(foreign.join("logs").exists(), "别人的 logs 不能动");
+
+        // 有设置文件就算认识的目录，清理照旧只删清单项。
+        write(&foreign.join("settings.json"), b"{}");
+        let outcome = cleanup_old_data_dir(&foreign, &active);
+        assert!(outcome.removed.contains(&"logs".to_string()));
+        assert!(foreign.join("settings.json").exists(), "设置文件必须保留");
+    }
+
+    #[test]
+    fn data_dir_must_be_a_local_folder() {
+        // 网络共享：Windows 下也算「绝对路径」，但绝不能当数据目录。
+        #[cfg(windows)]
+        {
+            for raw in [
+                r"\\server\share\mail",
+                r"\\?\UNC\server\share\mail",
+                r"\\.\PhysicalDrive0",
+            ] {
+                let error = ensure_local_data_dir(std::path::Path::new(raw), "新数据目录")
+                    .expect_err(&format!("{} 应该被拒绝", raw));
+                assert!(error.contains("本机磁盘"), "{raw}: {error}");
+            }
+            assert!(
+                ensure_local_data_dir(std::path::Path::new("D:\\"), "新数据目录").is_err(),
+                "盘符根要拒绝"
+            );
+        }
+
+        // 系统目录：拿当前机器的 SystemRoot 拼一个子目录试试。
+        if let Ok(system_root) = std::env::var("SystemRoot") {
+            let inside = std::path::PathBuf::from(&system_root).join("ymail-data");
+            let error = ensure_local_data_dir(&inside, "新数据目录").expect_err("系统目录要拒绝");
+            assert!(error.contains("系统目录"), "{error}");
+        }
+
+        // 普通目录要放行：用仓库自己的 target 目录，避免误伤用户目录。
+        let local = std::env::current_dir().expect("当前目录").join("target");
+        assert!(ensure_local_data_dir(&local, "新数据目录").is_ok());
     }
 }

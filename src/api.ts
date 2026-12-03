@@ -628,6 +628,8 @@ export interface AiProviderDraft {
 export interface AiProvider extends AiProviderDraft {
   id: number;
   hasKey: boolean;
+  /** 后端认定的「是否本地服务」；确认弹窗只许用它，前端不许自己按站点类型猜。 */
+  local: boolean;
   /** 这个站点类型支持的功能标识；邮件分类只认带 classify 能力的站点。 */
   supportedFunctions: AiFunction[];
 }

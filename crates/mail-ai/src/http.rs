@@ -181,11 +181,16 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, AiError> {
         if size == 0 {
             return Ok(out);
         }
-        if body.len() < size + 2 {
+        // `size` 是服务器给的十六进制长度，可能是 `ffffffffffffffff` 这种：
+        // 直接 `size + 2` 在 debug 下会溢出 panic，release 下会回绕成小数字再去做切片。
+        let Some(needed) = size.checked_add(2) else {
+            return Err(AiError::Protocol);
+        };
+        if body.len() < needed {
             return Err(AiError::Protocol);
         }
         out.extend_from_slice(&body[..size]);
-        body = &body[size + 2..];
+        body = &body[needed..];
     }
 }
 
@@ -193,6 +198,13 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, AiError> {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn 畸形的分块长度不会崩() {
+        // 服务器回一个天大的十六进制长度：旧写法 `size + 2` 在 debug 下会溢出 panic。
+        assert!(dechunk(b"ffffffffffffffff\r\nx\r\n").is_err());
+        assert_eq!(dechunk(b"2\r\nab\r\n0\r\n\r\n").expect("正常分块"), b"ab");
+    }
 
     #[test]
     fn 解析定长响应带状态码() {
