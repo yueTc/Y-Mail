@@ -12,7 +12,7 @@ use mail_parser::{MessageParser, MimeHeaders, PartType};
 use crate::inline::{
     is_renderable_inline_image_mime, normalize_content_id, validate_inline_image, MAX_INLINE_IMAGE_BYTES,
 };
-use crate::sanitize::{sanitize_html, REMOTE_SRC_ATTRIBUTE};
+use crate::sanitize::sanitize_html;
 
 /// 解析一封邮件时接受的原文上限（32 MiB，与 IMAP 层一致）。
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -216,7 +216,7 @@ fn collect_inline_images<'a>(
 /// 清洗后的 HTML 里是否还有被拦下的远程图片。
 /// 交由前端在用户放行后用 `restore_remote_images` 还原。
 pub fn contains_blocked_remote_images(html: &str) -> bool {
-    html.contains(REMOTE_SRC_ATTRIBUTE)
+    crate::sanitize::count_blocked_remote_images(html) > 0
 }
 
 #[cfg(test)]

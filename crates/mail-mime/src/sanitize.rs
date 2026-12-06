@@ -243,6 +243,26 @@ pub fn restore_remote_images(input: &str) -> String {
     })
 }
 
+/// 数一数已经清洗过的 HTML 里有多少张被拦下的远程图片。
+///
+/// 只看 `<img>` 标签内部：正文里顺手写一句 `data-em-original-src` 也不算，
+/// 而直接数子串会把它算进去，界面上就会显示成"拦了 1 张图"。
+pub fn count_blocked_remote_images(input: &str) -> usize {
+    let mut count = 0;
+    let mut rest = input;
+    while let Some(start) = find_tag_prefix(rest, b"<img") {
+        let after = &rest[start..];
+        let Some(end) = after.find('>') else {
+            break;
+        };
+        if after[..end].contains(REMOTE_SRC_ATTRIBUTE) {
+            count += 1;
+        }
+        rest = &after[end..];
+    }
+    count
+}
+
 /// 构造白名单清洗器。
 fn build_builder() -> ammonia::Builder<'static> {
     let tags: HashSet<&str> = ALLOWED_TAGS.iter().copied().collect();
@@ -1138,7 +1158,7 @@ mod tests {
 
 #[cfg(test)]
 mod css_tests {
-    use super::{sanitize_html, sanitize_style_attribute, sanitize_stylesheet};
+    use super::{count_blocked_remote_images, sanitize_html, sanitize_style_attribute, sanitize_stylesheet};
 
     #[test]
     fn 内联样式保留安全排版去掉危险写法() {
@@ -1257,5 +1277,21 @@ mod css_tests {
         assert!(!html.contains("expression"), "{html}");
         assert!(!html.contains("align"), "{html}");
         assert!(html.contains("x"), "{html}");
+    }
+
+    #[test]
+    fn 被拦图片只数图片标签不数正文里的字样() {
+        // 正文里写一句话提到属性名，不该被当成"拦了一张图"。
+        let (html, blocked) = sanitize_html(
+            "<p>这封信里写了 data-em-original-src 这个词</p><img src=\"https://tracker/x.png\">",
+        );
+        assert_eq!(blocked, 1, "{html}");
+        assert_eq!(count_blocked_remote_images(&html), 1, "{html}");
+        assert!(html.contains("这封信里写了"), "{html}");
+
+        // 内联图片与本地图片都不算远程拦截。
+        let (clean, blocked) = sanitize_html("<img src=\"data:image/png;base64,AAA=\"><p>hi</p>");
+        assert_eq!(blocked, 0, "{clean}");
+        assert_eq!(count_blocked_remote_images(&clean), 0, "{clean}");
     }
 }

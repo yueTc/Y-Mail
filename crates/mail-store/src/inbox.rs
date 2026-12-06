@@ -1228,14 +1228,58 @@ mod tests {
     }
 
     #[test]
+    fn 未读数按库里未读条数算出来() {
+        let store = migrated();
+        let a = account(&store, "a@example.com", "#111111");
+        let fa = inbox(&store, a);
+        // 先塞一个不可能对的假数字，确认插入邮件后会按真实条数重算。
+        store.set_folder_unread_count(fa, 99).expect("写假数");
+        store
+            .insert_messages(&[
+                message(a, fa, 1, "t1", "<a1@x>", "2026-10-04T10:00:00Z", false),
+                message(a, fa, 2, "t2", "<a2@x>", "2026-10-04T10:01:00Z", false),
+                message(a, fa, 3, "t3", "<a3@x>", "2026-10-04T10:02:00Z", true),
+            ])
+            .expect("插入邮件");
+        let folder = store
+            .get_folder_by_id(fa)
+            .expect("查询文件夹")
+            .expect("文件夹存在");
+        assert_eq!(folder.unread_count, 2, "两封未读一封已读，未读数应是 2");
+
+        // 同步只记 UIDVALIDITY/UIDNEXT，不许把服务器那份 UNSEEN 抄进来。
+        store.update_folder_select(fa, Some(7), Some(9)).expect("记选择");
+        let folder = store
+            .get_folder_by_id(fa)
+            .expect("查询文件夹")
+            .expect("文件夹存在");
+        assert_eq!(folder.unread_count, 2, "同步不该改动未读数");
+        assert_eq!(folder.uidvalidity, Some(7));
+        assert_eq!(folder.uidnext, Some(9));
+    }
+
+    #[test]
     fn 标已读后邮件与文件夹未读数同步变化() {
         let store = migrated();
         let a = account(&store, "a@example.com", "#111111");
         let fa = inbox(&store, a);
-        store.update_folder_select(fa, None, None, 3).expect("设置未读数");
+        // 未读数不再手写：插入邮件时按库里未读条数算出来。
         store
-            .insert_messages(&[message(a, fa, 1, "t1", "<a1@x>", "2026-10-04T10:00:00Z", false)])
+            .insert_messages(&[
+                message(a, fa, 1, "t1", "<a1@x>", "2026-10-04T10:00:00Z", false),
+                message(a, fa, 2, "t2", "<a2@x>", "2026-10-04T10:01:00Z", false),
+                message(a, fa, 3, "t3", "<a3@x>", "2026-10-04T10:02:00Z", false),
+            ])
             .expect("插入邮件");
+        assert_eq!(
+            store
+                .get_folder_by_id(fa)
+                .expect("查询文件夹")
+                .expect("文件夹存在")
+                .unread_count,
+            3,
+            "三封未读，未读数应是 3"
+        );
         let id = store.list_inbox_messages(&InboxQuery::default()).expect("查询")[0].id;
 
         assert!(store.set_message_read(id, true).expect("标已读"));
@@ -1248,7 +1292,7 @@ mod tests {
             .expect("文件夹存在");
         assert_eq!(folder.unread_count, 2, "未读数应减一");
         let summary = store.account_inbox_summary().expect("汇总");
-        assert_eq!(summary[0].unread_count, 0, "账号未读数按邮件实时算出");
+        assert_eq!(summary[0].unread_count, 2, "账号未读数按邮件实时算出");
     }
 
     #[test]
@@ -1256,9 +1300,11 @@ mod tests {
         let store = migrated();
         let a = account(&store, "a@example.com", "#111111");
         let fa = inbox(&store, a);
-        store.update_folder_select(fa, None, None, 2).expect("设置未读数");
         store
-            .insert_messages(&[message(a, fa, 1, "t1", "<a1@x>", "2026-10-04T10:00:00Z", false)])
+            .insert_messages(&[
+                message(a, fa, 1, "t1", "<a1@x>", "2026-10-04T10:00:00Z", false),
+                message(a, fa, 2, "t2", "<a2@x>", "2026-10-04T10:01:00Z", false),
+            ])
             .expect("插入邮件");
         let id = store.list_inbox_messages(&InboxQuery::default()).expect("查询")[0].id;
 

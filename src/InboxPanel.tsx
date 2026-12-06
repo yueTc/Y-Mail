@@ -2142,12 +2142,13 @@ export default function InboxPanel({
             <button
               type="button"
               className="sidebar-item sidebar-add-account"
-              aria-label={t("＋ 添加邮箱")}
-              title={t("＋ 添加邮箱")}
+              aria-label={t("添加邮箱")}
+              title={t("添加邮箱")}
               onClick={() => setAddAccountOpen(true)}
             >
+              {/* 加号已经由图标画出来了，文案里不再放全角＋，免得看起来是两个加号。 */}
               <SidebarEntryIcon kind="add" />
-              <span className="sidebar-item-title">{t("＋ 添加邮箱")}</span>
+              <span className="sidebar-item-title">{t("添加邮箱")}</span>
             </button>
             </div>
             <div className="mailbox-footer">

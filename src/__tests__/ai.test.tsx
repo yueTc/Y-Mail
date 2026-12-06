@@ -10,6 +10,7 @@ import MessageReader, {
   buildReaderDocument,
   replaceEmailTranslations,
 } from "../MessageReader";
+import { forgetSkipAuthorize } from "../aiAuthorizePrefs";
 import ComposePanel from "../ComposePanel";
 import AiPanel from "../AiPanel";
 import AiProviderDialog from "../AiProviderDialog";
@@ -220,6 +221,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  // 「以后不再提示」记在 localStorage，用例之间要清掉，免得互相影响。
+  forgetSkipAuthorize();
 });
 
 describe("默认关闭", () => {
@@ -265,6 +268,26 @@ describe("外发授权", () => {
     await waitFor(() => expect(api.translateMessage).toHaveBeenCalledWith(42, "zh-CN", ""));
     expect(screen.queryByRole("dialog", { name: "确认 AI 外发" })).toBeNull();
   });
+
+  it("勾了以后不再提示，下次翻译直接调用不再弹窗", async () => {
+    render(<MessageReader message={MESSAGE} aiEnabled />);
+    await screen.findByText(/正文/);
+    fireEvent.click(screen.getByRole("button", { name: "翻译" }));
+    const dialog = await screen.findByRole("dialog", { name: "确认 AI 外发" });
+    expect(dialog.textContent).toContain("以后不再提示");
+
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "确认并调用" }));
+    await waitFor(() => expect(api.translateMessage).toHaveBeenCalledTimes(1));
+
+    // 第二次点翻译：先切回原文，弹窗不再出现，直接用新预览里的令牌调用。
+    fireEvent.click(screen.getByRole("button", { name: "切回原文" }));
+    vi.clearAllMocks();
+    fireEvent.click(screen.getByRole("button", { name: "翻译" }));
+    await waitFor(() => expect(api.translateMessage).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "确认 AI 外发" })).toBeNull();
+    expect(api.aiAuthorizationPreview).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("翻译三种模式", () => {
@@ -291,14 +314,18 @@ describe("翻译三种模式", () => {
     expect(translated).toContain("<p>第二段译文</p>");
 
     // 行内翻译：还是一封邮件，原文和译文在同一份文档里。
-    fireEvent.click(screen.getByRole("button", { name: "行内翻译" }));
+    fireEvent.change(screen.getByLabelText("翻译显示模式"), {
+      target: { value: "inline" },
+    });
     await waitFor(() => expect(frameSrcdocs().length).toBe(1));
     expect(frameSrcdocs()[0]).toContain("<p>第一段</p>");
     expect(frameSrcdocs()[0]).toContain("第一段译文");
     expect(frameSrcdocs()[0]).toContain("第二段译文");
 
     // 直接翻译：只渲染排好版的译文文档，原文段落不再出现。
-    fireEvent.click(screen.getByRole("button", { name: "直接翻译" }));
+    fireEvent.change(screen.getByLabelText("翻译显示模式"), {
+      target: { value: "direct" },
+    });
     await waitFor(() => expect(frameSrcdocs()[0]).toContain("<p>第一段译文</p>"));
     expect(frameSrcdocs().length).toBe(1);
     expect(frameSrcdocs()[0]).not.toContain("<p>第一段</p>");
@@ -317,7 +344,9 @@ describe("翻译三种模式", () => {
     await screen.findByRole("dialog", { name: "确认 AI 外发" });
     fireEvent.click(screen.getByRole("button", { name: "确认并调用" }));
 
-    fireEvent.click(await screen.findByRole("button", { name: "行内翻译" }));
+    fireEvent.change(await screen.findByLabelText("翻译显示模式"), {
+      target: { value: "inline" },
+    });
     await waitFor(() => expect(frameSrcdocs()[0]).toContain("第一段译文"));
     fireEvent.click(screen.getByRole("button", { name: "切回原文" }));
 

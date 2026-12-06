@@ -5,7 +5,7 @@
 //!
 //! 无障碍：打开后焦点进弹窗、Tab 在弹窗内循环、Esc 关闭，关闭后焦点还给触发按钮。
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AiAuthorization, AiFunction } from "./api";
 import { t } from "./i18n";
@@ -42,20 +42,29 @@ function initialFocus(root: HTMLElement | null): HTMLElement | null {
 export interface AiAuthorizationDialogProps {
   preview: AiAuthorization;
   busy?: boolean;
+  /**
+   * 勾上「以后不再提示」后能不能记住。
+   *
+   * 默认能。确实不该记的场合（比如一次性的临时站点）传 `false` 把勾选框藏起来。
+   */
+  rememberable?: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `remember` 为 true 表示用户勾了「以后不再提示」，调用方负责把这件事记下来。 */
+  onConfirm: (remember: boolean) => void;
 }
 
 /** 通用的 AI 调用确认框。 */
 export default function AiAuthorizationDialog({
   preview,
   busy = false,
+  rememberable = true,
   onCancel,
   onConfirm,
 }: AiAuthorizationDialogProps) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const busyRef = useRef(busy);
+  const [remember, setRemember] = useState(false);
 
   useEffect(() => {
     busyRef.current = busy;
@@ -140,8 +149,24 @@ export default function AiAuthorizationDialog({
           {preview.expiresInSeconds}
           {t(" 秒内有效，并且只能用一次。")}
         </p>
+        {rememberable && (
+          <label className="ai-modal-remember">
+            <input
+              type="checkbox"
+              checked={remember}
+              onChange={(event) => setRemember(event.target.checked)}
+              disabled={busy}
+            />
+            {t("以后不再提示（同一个功能直接调用，可随时改回来）")}
+          </label>
+        )}
         <div className="form-actions">
-          <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => onConfirm(remember)}
+            disabled={busy}
+          >
             {busy ? t("正在调用……") : t("确认并调用")}
           </button>
           <button type="button" data-autofocus onClick={requestCancel} disabled={busy}>

@@ -274,28 +274,78 @@
   border-top: 1px dashed var(--line);
 }
 
-.reader-ai-tools label {
+/* 星标只占标题行；翻译工具放到下一行，不再把星标前的胶囊推开。 */
+.reader-head-actions {
+  display: contents;
+}
+
+.reader-translation-bar {
+  grid-area: translation;
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 0.84rem;
-  opacity: 0.9;
-}
-
-.reader-ai-tools select {
-  font-size: 0.84rem;
-}
-
-.reader-translation-modes {
-  display: flex;
+  justify-content: flex-end;
+  justify-self: end;
   gap: 4px;
-  flex-wrap: wrap;
+  min-height: 24px;
 }
 
-.reader-translation-modes button.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-fg);
+.reader-translation-bar select {
+  height: 24px;
+  padding: 1px 4px;
+  border-color: color-mix(in srgb, var(--line) 75%, transparent);
+  background: var(--field-bg);
+  font-size: 0.76rem;
+  line-height: 1;
+}
+
+.reader-translation-language {
+  width: 82px;
+}
+
+.reader-translation-mode {
+  width: 78px;
+}
+
+/* 翻译动作收成一个图标，状态靠颜色和底色表达，不再占一整块文字按钮。 */
+.reader-translate-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.reader-translate-button:hover:not(:disabled),
+.reader-translate-button:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--state-hover-bg);
+  color: var(--accent);
+}
+
+.reader-translate-button.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.reader-translate-icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.reader-translation-bar .inline-spinner {
+  flex: none;
 }
 
 .reader-ai-disabled,

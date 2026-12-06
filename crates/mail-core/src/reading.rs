@@ -16,9 +16,9 @@ use mail_domain::auth::AuthMaterial;
 use mail_domain::AccountId;
 use mail_imap::{ClientConfig, ImapClient};
 use mail_mime::{
-    attachment_content, inline_image_data_url, is_renderable_inline_image_mime, normalize_content_id,
-    parse_message, restore_remote_images, ParsedAttachment, ParsedInlineImage, MAX_INLINE_IMAGE_BYTES,
-    REMOTE_SRC_ATTRIBUTE,
+    attachment_content, count_blocked_remote_images, inline_image_data_url, is_renderable_inline_image_mime,
+    normalize_content_id, parse_message, restore_remote_images, ParsedAttachment, ParsedInlineImage,
+    MAX_INLINE_IMAGE_BYTES,
 };
 use mail_store::{AttachmentState, BodyState, MessageLocation, NewAttachment, Store, StoredAttachment};
 
@@ -223,10 +223,8 @@ impl MailEngine {
         allow_remote_images: bool,
         attachments: Vec<StoredAttachment>,
     ) -> MessageBodyView {
-        let blocked_remote_images = html
-            .as_deref()
-            .map(|value| value.matches(REMOTE_SRC_ATTRIBUTE).count())
-            .unwrap_or(0);
+        // 只数 `<img>` 标签里带待放行属性的那几个：正文里随手写一句属性名不算。
+        let blocked_remote_images = html.as_deref().map(count_blocked_remote_images).unwrap_or(0);
         let html = match (html, allow_remote_images) {
             (Some(value), true) => Some(restore_remote_images(&value)),
             (other, _) => other,

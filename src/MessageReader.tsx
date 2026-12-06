@@ -22,6 +22,8 @@ import {
   type MessageBody,
 } from "./api";
 import AiAuthorizationDialog from "./AiAuthorizationDialog";
+import InlineSpinner from "./InlineSpinner";
+import { rememberSkipAuthorize, shouldSkipAuthorize } from "./aiAuthorizePrefs";
 import FlagButton from "./FlagButton";
 import { GroupPills, scoreOptions } from "./labelPill";
 import ReaderResizer from "./ReaderResizer";
@@ -679,12 +681,10 @@ export default function MessageReader({
   const [translationBusy, setTranslationBusy] = useState(false);
   const [translationError, setTranslationError] = useState("");
   const [translationAuth, setTranslationAuth] = useState<AiAuthorization>();
-  const [translationAuthBusy, setTranslationAuthBusy] = useState(false);
   const [summaryText, setSummaryText] = useState("");
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [summaryAuth, setSummaryAuth] = useState<AiAuthorization>();
-  const [summaryAuthBusy, setSummaryAuthBusy] = useState(false);
   const [aiDowngraded, setAiDowngraded] = useState(false);
   // 本地标签组：读信页手动改标签用；保存失败不乐观改界面。
   const [groups, setGroups] = useState<LabelGroup[]>([]);
@@ -926,6 +926,17 @@ export default function MessageReader({
         setAiDowngraded(result.thinkingDowngraded);
         return;
       }
+      // 之前勾过「以后不再提示」：不再站到弹窗前，直接拿这次授权去调用。
+      if (shouldSkipAuthorize("translate")) {
+        const result = await api.translateMessage(
+          messageId,
+          targetLanguage,
+          preview.authorizationToken,
+        );
+        setTranslation(result);
+        setAiDowngraded(result.thinkingDowngraded);
+        return;
+      }
       setTranslationAuth(preview);
     } catch (caught) {
       setTranslationError(describeError(caught));
@@ -934,26 +945,32 @@ export default function MessageReader({
     }
   }, [messageId, targetLanguage, translationBusy]);
 
-  /** 用户在授权框点了确认后才真正外发。 */
-  const confirmTranslation = useCallback(async () => {
-    if (!translationAuth || messageId === undefined) return;
-    setTranslationAuthBusy(true);
-    setTranslationError("");
-    try {
-      const result = await api.translateMessage(
-        messageId,
-        targetLanguage,
-        translationAuth.authorizationToken,
-      );
-      setTranslation(result);
-      setAiDowngraded(result.thinkingDowngraded);
+  /**
+   * 用户在授权框点了确认后才真正外发；勾了「以后不再提示」就顺手记下来。
+   *
+   * 弹窗立刻收起，进度交给按钮旁边的小圈：不让用户对着一个转圈的弹窗干等，
+   * 也不在调用期间把「取消」按住不动。
+   */
+  const confirmTranslation = useCallback(
+    async (remember: boolean) => {
+      if (!translationAuth || messageId === undefined) return;
+      const token = translationAuth.authorizationToken;
+      if (remember) rememberSkipAuthorize("translate");
       setTranslationAuth(undefined);
-    } catch (caught) {
-      setTranslationError(describeError(caught));
-    } finally {
-      setTranslationAuthBusy(false);
-    }
-  }, [messageId, targetLanguage, translationAuth]);
+      setTranslationBusy(true);
+      setTranslationError("");
+      try {
+        const result = await api.translateMessage(messageId, targetLanguage, token);
+        setTranslation(result);
+        setAiDowngraded(result.thinkingDowngraded);
+      } catch (caught) {
+        setTranslationError(describeError(caught));
+      } finally {
+        setTranslationBusy(false);
+      }
+    },
+    [messageId, targetLanguage, translationAuth],
+  );
 
   /** 摘要按钮走同一套预览与授权流程。 */
   const requestSummary = useCallback(async () => {
@@ -968,6 +985,12 @@ export default function MessageReader({
         setAiDowngraded(result.thinkingDowngraded);
         return;
       }
+      if (shouldSkipAuthorize("summary")) {
+        const result = await api.summarizeMessage(messageId, preview.authorizationToken);
+        setSummaryText(result.text);
+        setAiDowngraded(result.thinkingDowngraded);
+        return;
+      }
       setSummaryAuth(preview);
     } catch (caught) {
       setSummaryError(describeError(caught));
@@ -976,21 +999,26 @@ export default function MessageReader({
     }
   }, [messageId, summaryBusy]);
 
-  const confirmSummary = useCallback(async () => {
-    if (!summaryAuth || messageId === undefined) return;
-    setSummaryAuthBusy(true);
-    setSummaryError("");
-    try {
-      const result = await api.summarizeMessage(messageId, summaryAuth.authorizationToken);
-      setSummaryText(result.text);
-      setAiDowngraded(result.thinkingDowngraded);
+  const confirmSummary = useCallback(
+    async (remember: boolean) => {
+      if (!summaryAuth || messageId === undefined) return;
+      const token = summaryAuth.authorizationToken;
+      if (remember) rememberSkipAuthorize("summary");
       setSummaryAuth(undefined);
-    } catch (caught) {
-      setSummaryError(describeError(caught));
-    } finally {
-      setSummaryAuthBusy(false);
-    }
-  }, [messageId, summaryAuth]);
+      setSummaryBusy(true);
+      setSummaryError("");
+      try {
+        const result = await api.summarizeMessage(messageId, token);
+        setSummaryText(result.text);
+        setAiDowngraded(result.thinkingDowngraded);
+      } catch (caught) {
+        setSummaryError(describeError(caught));
+      } finally {
+        setSummaryBusy(false);
+      }
+    },
+    [messageId, summaryAuth],
+  );
 
   /** 复制外部大附件下载链接；失败时提示手动选中。 */
   const copyExternalLink = useCallback(async (href: string) => {
@@ -1106,17 +1134,15 @@ export default function MessageReader({
       {translationAuth && (
         <AiAuthorizationDialog
           preview={translationAuth}
-          busy={translationAuthBusy}
           onCancel={() => setTranslationAuth(undefined)}
-          onConfirm={() => void confirmTranslation()}
+          onConfirm={(remember) => void confirmTranslation(remember)}
         />
       )}
       {summaryAuth && (
         <AiAuthorizationDialog
           preview={summaryAuth}
-          busy={summaryAuthBusy}
           onCancel={() => setSummaryAuth(undefined)}
-          onConfirm={() => void confirmSummary()}
+          onConfirm={(remember) => void confirmSummary(remember)}
         />
       )}
       <header className="reader-header">
@@ -1132,14 +1158,87 @@ export default function MessageReader({
               />
             </div>
           )}
-          {onToggleFlag && (
-            <FlagButton
-              flagged={message.isFlagged}
-              onToggle={() => onToggleFlag(message)}
-              label={message.isFlagged ? t("取消标红这封邮件") : t("标红这封邮件")}
-              className="reader-flag"
-            />
-          )}
+          <div className="reader-head-actions">
+            {onToggleFlag && (
+              <FlagButton
+                flagged={message.isFlagged}
+                onToggle={() => onToggleFlag(message)}
+                label={message.isFlagged ? t("取消标红这封邮件") : t("标红这封邮件")}
+                className="reader-flag"
+              />
+            )}
+            <div className="reader-translation-bar">
+              <select
+                className="reader-translation-language"
+                aria-label={t("目标语言")}
+                title={t("目标语言")}
+                value={targetLanguage}
+                onChange={(event) => {
+                  setTargetLanguage(event.target.value);
+                  setTranslation(undefined);
+                }}
+                disabled={!aiEnabled}
+              >
+                {TRANSLATION_LANGUAGES.map((language) => (
+                  <option key={language.value} value={language.value}>
+                    {t(language.label)}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="reader-translation-mode"
+                aria-label={t("翻译显示模式")}
+                title={t("翻译显示模式")}
+                value={translationMode}
+                onChange={(event) => {
+                  setTranslationMode(event.target.value as TranslationMode);
+                }}
+                disabled={!aiEnabled}
+              >
+                <option value="side_by_side">{t("对照翻译")}</option>
+                <option value="inline">{t("行内翻译")}</option>
+                <option value="direct">{t("直接翻译")}</option>
+              </select>
+              <button
+                type="button"
+                className={translation ? "reader-translate-button active" : "reader-translate-button"}
+                aria-label={
+                  translation
+                    ? t("切回原文")
+                    : aiEnabled
+                      ? t("翻译")
+                      : t("翻译（需启用）")
+                }
+                aria-busy={translationBusy}
+                aria-pressed={translation !== undefined}
+                disabled={!aiEnabled || translationBusy}
+                onClick={() => {
+                  if (translation) {
+                    setTranslation(undefined);
+                    return;
+                  }
+                  void requestTranslation();
+                }}
+                title={
+                  translation
+                    ? t("切回原文")
+                    : aiEnabled
+                      ? t("翻译这封邮件")
+                      : t("需先在设置里启用 AI 站点")
+                }
+              >
+                <svg
+                  className="reader-translate-icon"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path d="M4 5h9M8.5 5v2.2c0 3.4-1.7 6.2-4.7 8.3M5.6 10c1.6 2 3.8 3.4 6.1 4.2M13.4 19.8l3.2-8.7h2l3.2 8.7M14.7 17h5.8" />
+                </svg>
+              </button>
+              {translationBusy && <InlineSpinner label={t("正在翻译这封邮件")} />}
+            </div>
+          </div>
         </div>
         <div className="reader-meta">
           <span>{message.fromName.trim() || message.fromAddr}</span>
@@ -1187,66 +1286,14 @@ export default function MessageReader({
         <div className="reader-ai-tools">
           <button
             type="button"
-            aria-busy={translationBusy}
-            disabled={!aiEnabled || translationBusy}
-            onClick={() => void requestTranslation()}
-            title={aiEnabled ? t("翻译这封邮件") : t("需先在设置里启用 AI 站点")}
-          >
-            {translationBusy ? t("翻译中……") : aiEnabled ? t("翻译") : t("翻译（需启用）")}
-          </button>
-          <label>
-            {t("目标语言")}<select
-              aria-label={t("目标语言")}
-              value={targetLanguage}
-              onChange={(event) => {
-                setTargetLanguage(event.target.value);
-                setTranslation(undefined);
-              }}
-              disabled={!aiEnabled}
-            >
-              {TRANSLATION_LANGUAGES.map((language) => (
-                <option key={language.value} value={language.value}>
-                  {t(language.label)}
-                </option>
-              ))}
-            </select>
-          </label>
-          {translation && (
-            <div className="reader-translation-modes" role="group" aria-label={t("翻译显示模式")}>
-              <button
-                type="button"
-                className={translationMode === "side_by_side" ? "active" : ""}
-                aria-pressed={translationMode === "side_by_side"}
-                onClick={() => setTranslationMode("side_by_side")}
-              >
-                {t("对照翻译")}</button>
-              <button
-                type="button"
-                className={translationMode === "inline" ? "active" : ""}
-                aria-pressed={translationMode === "inline"}
-                onClick={() => setTranslationMode("inline")}
-              >
-                {t("行内翻译")}</button>
-              <button
-                type="button"
-                className={translationMode === "direct" ? "active" : ""}
-                aria-pressed={translationMode === "direct"}
-                onClick={() => setTranslationMode("direct")}
-              >
-                {t("直接翻译")}</button>
-              <button type="button" onClick={() => setTranslation(undefined)}>
-                {t("切回原文")}</button>
-            </div>
-          )}
-          <button
-            type="button"
             aria-busy={summaryBusy}
             disabled={!aiEnabled || summaryBusy}
             onClick={() => void requestSummary()}
             title={aiEnabled ? t("摘要这封邮件") : t("需先在设置里启用 AI 站点")}
           >
-            {summaryBusy ? t("摘要中……") : aiEnabled ? t("摘要") : t("摘要（需启用）")}
+            {aiEnabled ? t("摘要") : t("摘要（需启用）")}
           </button>
+          {summaryBusy && <InlineSpinner label={t("正在摘要这封邮件")} />}
         </div>
         {!aiEnabled && (
           <p className="hint reader-ai-disabled">

@@ -16,7 +16,7 @@
 
 ## 修复进度（2026-12-03）
 
-> 已经改完三轮，四道门禁全过（fmt 无输出 / clippy 0 warning / cargo test 800 个用例 / npm run build + vitest 512 个用例）。
+> 已经改完六轮，四道门禁全过（fmt 无输出 / clippy 0 warning / cargo test 803 个用例 / npm run build + vitest 513 个用例）。
 >
 > **第一轮**
 > - P0-1 正文消毒器死循环：非法字节兜底前进（crates/mail-mime/src/sanitize.rs），新增「畸形图片标签不会卡死」等 3 个回归测试；
@@ -44,6 +44,22 @@
 > - 正文与「正文已就绪」状态合成一个事务，联系人批量登记合成一个事务（crates/mail-store/src/{reading,contacts}.rs）；
 > - 小修：迁移报告的 `current_version` 不再恒等于最新版本、`/select` 传参给路径加引号、字体与字号走白名单与夹取（src-tauri/src/commands.rs、crates/mail-store/src/migrations/mod.rs、src/MessageReader.tsx）。
 >
+> **第四轮**
+> - 「已拦图片」改为只数 `<img>` 标签里的待放行属性，正文里写一句属性名不再虚高（crates/mail-mime/src/sanitize.rs 的 `count_blocked_remote_images`）；
+> - 列表摘要 `message.snippet` 终于有人写了（此前全仓只读不写，列表摘要永远是空串）：写成正文时一并落摘要，纯文本优先、没有就从 HTML 抠字、超长截断（crates/mail-store/src/reading.rs 的 `build_snippet`）；
+> - IMAP 命令标签到 999 后不再回绕（回绕会把流水线里旧命令的应答错配给新命令）（crates/mail-imap/src/client/session.rs）；
+> - 前端单 chunk 1 MB 按来源切成 6 块，最大一块是编辑器 467 kB，只在写邮件时才用得上（vite.config.ts）；vitest 换线程池，同一批测试共用一个进程，46 个文件从 22 秒降到 15 秒。
+>
+> **第五轮**
+> - 邮件时间优先取服务器的 INTERNALDATE（收信时间），再退到邮件头的 Date：以前反过来，发件人随手写个乱日期就能让这封邮件每次都以"当前时间"入库、常年顶在列表最前面（crates/mail-core/src/sync/fetcher.rs）；
+> - 文件夹未读数改成"库里真正未读的条数"，同步时不再抄服务器的 `UNSEEN`：那个数包含本地还没拉下来的邮件，抄过来徽标会比列表能看到的未读多，本地标已读后下次同步还会被抄回去（crates/mail-store/src/sync.rs 的 `update_folder_select` 去掉了未读参数，插入邮件时按条数重算）；
+> - 删标签时先把落在这个标签上的邮件挪到本组兜底标签，再删标签：以前靠外键级联，删一个标签会把相关邮件的整条分类结果一起删掉，界面上看起来像"从没分过类"（crates/mail-store/src/label.rs）。
+>
+> **第六轮（界面反馈）**
+> - 左侧「添加邮箱」原来图标画了一个加号、文案里又有全角「＋」，看起来是两个加号；文案去掉符号只留"添加邮箱"（src/InboxPanel.tsx）；
+> - AI 外发确认框加「以后不再提示」勾选：勾上并确认后，同一个功能下次直接调用，不再弹窗；只记功能名，不记正文与凭据（src/AiAuthorizationDialog.tsx、src/aiAuthorizePrefs.ts）；
+> - 翻译/摘要/润色/起草进行中不再把弹窗按住不放：确认后弹窗立刻收起，改用按钮旁边一圈小转圈表示"正在跑"，按钮文字不再变成"翻译中……"，也不遮住正文（src/InlineSpinner.tsx、src/MessageReader.tsx、src/ComposePanel.tsx、src/index.css）。
+>
 > 其余 P3 速览项未动。
 
 ## 二、四道门禁实跑结果（修复后复跑）
@@ -52,9 +68,9 @@
 |---|---|---|
 | `cargo fmt --all --check` | 通过 | 无输出 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 通过 | 0 error 0 warning |
-| `cargo test --workspace` | 通过 | **800 个用例全过**，0 失败，1 个刻意忽略 |
-| `npm run build` | 通过 | 单 chunk 1,080 kB（gzip 331 kB），有 >500 kB 未分割提示；不再产出 .js.map |
-| `npm test`（vitest） | 通过 | 46 个文件 **512 个用例全过**，22 秒 |
+| `cargo test --workspace` | 通过 | **803 个用例全过**，0 失败，1 个刻意忽略 |
+| `npm run build` | 通过 | 按来源切成 6 块（index 359 kB / editor 467 kB / react 207 kB …，gzip 合计约 331 kB），>500 kB 提示消失；不产出 .js.map |
+| `npm test`（vitest） | 通过 | 46 个文件 **513 个用例全过**，15 秒（线程池复用进程） |
 
 门禁本身的坑：**第一次 clippy 失败不是代码问题**，是 `src-tauri/tauri.conf.json` 里 `externalBin` 指向的
 `binaries/ymail-mcp-x86_64-pc-windows-msvc.exe` 不存在。跑 `node scripts/build-mcp-sidecar.mjs --debug`
@@ -262,7 +278,7 @@ list_thread_messages→ COALESCE 表达式过滤，结构上不可能命中 idx_
 | `src/MessageReader.tsx:142` | 用户设置里的 `fontFamily` / `fontSizePx` 未转义就插进 iframe 文档的 `<style>`：导入一份设置写 `x}html{background-image:url(https://tracker/1)}…` 就能注入任意 CSS（放行远程片时能外带信息） | 字体名白名单校验、字号 `Number.isFinite` + `clamp(8,48)`；最好用 `style.setProperty` 而非拼串 |
 | `crates/mail-mime/src/sanitize.rs:848-863` | 找不到 `</style>` 时把**后面全部正文**当 CSS 吞掉，用户看到一片空白 | 找不到闭标签就丢弃这段 style |
 | `crates/mail-mime/src/sanitize.rs:152`、`:161` | 样式白名单留了 `display` 与 `opacity`，`.em-inline-placeholder{display:none}` 能把"图片已拦截"占位藏掉，也可藏正文任意文字做视觉欺骗 | 去掉 `display`/`opacity`，或禁止 `display:none` |
-| `crates/mail-core/src/reading.rs:226-229`、`crates/mail-mime/src/parse.rs:218-220` | `blocked_remote_images` 用**子串计数**（`html.matches("data-em-original-src").count()`），正文写一句这串就虚高 | 数 DOM 元素，或复用 `rewrite_remote_images` 返回的精确计数 |
+| `crates/mail-core/src/reading.rs:226-229`、`crates/mail-mime/src/parse.rs:218-220` | `blocked_remote_images` 用**子串计数**（`html.matches("data-em-original-src").count()`），正文写一句这串就虚高 | 数 DOM 元素，或复用 `rewrite_remote_images` 返回的精确计数 **（已修复：只数 `<img>` 标签内的属性）** |
 | `src-tauri/tauri.conf.json:28` | 生产包 CSP 仍留着 `connect-src ws://localhost:5173 http://localhost:5173`，且 `img-src` 放行 `http: https:`，没有 `devCsp` | 用 `security.devCsp` 分开；生产 `img-src` 收成 `'self' data:` |
 
 ### 5.4 AI 与设置同步
@@ -288,7 +304,7 @@ list_thread_messages→ COALESCE 表达式过滤，结构上不可能命中 idx_
 | `crates/mail-store/src/contacts.rs:375-411` | `upsert_contact` 单条不成事务，`upsert_contacts` 直接 for 循环，失败留半批 | 整批一个事务 |
 | `crates/mail-core/src/sync/worker.rs:78` | 库错误一律映射成 `Unknown`，而 `Unknown` 被列为**可重试**：磁盘满、约束冲突都会退避重试并报"请稍后重试" | 新增不可重试的 `Storage` 分类 |
 | `crates/mail-store/src/migrations/mod.rs:278-306` | 每条迁移包在事务里，但 SQLite 中 `PRAGMA foreign_keys` **在事务内是 no-op**，18 个迁移文件里没有任何 PRAGMA，0011/0013/0016/0018 全靠人工删表顺序 | 迁移前统一关闭外键、迁移后 `foreign_key_check` |
-| `crates/mail-store/src/inbox.rs:141`、`:213` | `message.snippet` 被读出来给界面，但**全仓没有写入点** → 列表摘要永远空串 | 在 `save_message_body` 里写前 N 字，或删掉这列 |
+| `crates/mail-store/src/inbox.rs:141`、`:213` | `message.snippet` 被读出来给界面，但**全仓没有写入点** → 列表摘要永远空串 | 在 `save_message_body` 里写前 N 字，或删掉这列 **（已修复：写正文时一并落摘要）** |
 | `crates/mail-store/src/connection.rs:169-173` | 全仓无 `PRAGMA optimize` / `ANALYZE` / 显式 `wal_checkpoint`，首次大批同步后 planner 没有统计信息（P1-6 全表扫的原因之一） | 同步结束与退出前 `PRAGMA optimize`，大批写后 checkpoint |
 
 ### 5.6 凭据
@@ -309,7 +325,7 @@ list_thread_messages→ COALESCE 表达式过滤，结构上不可能命中 idx_
 |---|---|
 | `crates/mail-store/src/search.rs:234`、`:243`、`contacts.rs:179` | LIKE 兜底没转义 `%` `_`（不是注入，是语义），搜 `%` 命中全部 |
 | `crates/mail-core/src/reading.rs:266-299` | 每下载一个附件重新拉整封原文（32 MiB × 10 个附件 = 10 次） |
-| `crates/mail-imap/src/client/session.rs:718-722` | `next_tag` 到 999 回绕复用，长连接可能命令/应答错配 |
+| `crates/mail-imap/src/client/session.rs:718-722` | `next_tag` 到 999 回绕复用，长连接可能命令/应答错配 **（已修复：到 99999 才回绕）** |
 | `session.rs:907-916` | `is_change_line` 用子串判断 ` EXISTS`，误报"有新邮件" |
 | `session.rs:774-783` | STARTTLS 成功后不重发 `CAPABILITY`（RFC 3501 要求） |
 | `session.rs:758` | 欢迎语要求合法 UTF-8，老网关的 GB18030 banner 直接报"不是有效文本" |
@@ -320,14 +336,14 @@ list_thread_messages→ COALESCE 表达式过滤，结构上不可能命中 idx_
 | `src-tauri/src/notify.rs:389-397`、`:482-497` | 通知直接显示发件人+主题（识别到的验证码也显示），验证码进剪贴板后不清 |
 | `notify.rs:316-318`、`:354-372` | 开了通知 AI 后，新邮件到达即自动外发"发件人+主题"，与 AGENTS"每次外发前点头"有偏差 |
 | `crates/mail-store/src/migrations/sql/0011_contact_address_book.sql:6`、`:20` | `contact_backup_0011` 永久留档全部联系人邮箱 |
-| `crates/mail-store/src/label.rs:474-489` | 删标签靠 CASCADE，历史分类结果整行删除且不回落兜底标签 |
-| `crates/mail-core/src/sync/fetcher.rs:356-358` | 日期解析失败回落 `unix_now()`，坏邮件常年顶在列表首位 |
-| `fetcher.rs:89-99` | 每次文件夹同步用服务器 `status.unseen` 覆盖本地 `unread_count` |
+| `crates/mail-store/src/label.rs:474-489` | 删标签靠 CASCADE，历史分类结果整行删除且不回落兜底标签 **（已修复：先挪到兜底再删）** |
+| `crates/mail-core/src/sync/fetcher.rs:356-358` | 日期解析失败回落 `unix_now()`，坏邮件常年顶在列表首位 **（已修复：INTERNALDATE 优先）** |
+| `fetcher.rs:89-99` | 每次文件夹同步用服务器 `status.unseen` 覆盖本地 `unread_count` **（已修复：未读数只按库里未读条数算）** |
 | `crates/mail-store/src/migrations/mod.rs:313` | `MigrationReport.current_version` 返回 `supported_max` 而非实际版本 |
-| `src-tauri/src/commands.rs:638`、`:829`、`storage_dir.rs:309` | 错误文案把完整本地路径回给前端 |
-| `vite.config.ts:29` | `sourcemap: true` 用在生产构建，`dist` 里带 4.6 MB `.js.map`（安装包变大） |
+| `src-tauri/src/commands.rs:638`、`:829`、`storage_dir.rs:309` | 错误文案把完整本地路径回给前端（未改：用户看的是自己的路径，删掉反而难排查；日志里本来不打路径） |
+| `vite.config.ts:29` | `sourcemap: true` 用在生产构建，`dist` 里带 4.6 MB `.js.map`（安装包变大） **（已修复：生产关掉）** |
 | `package.json` | 前端**没有 eslint**，只有 `tsc --noEmit`；`npm audit` 有 2 个 high（undici / vite，均为开发构建链，有修复版本） |
-| `README` / 构建 | 单 chunk 1.08 MB 未做代码分割；首启必须手动跑 `build-mcp-sidecar` 才能过编译 |
+| `README` / 构建 | 单 chunk 1.08 MB 未做代码分割 **（已修复：切成 6 块，最大 467 kB）**；首启必须手动跑 `build-mcp-sidecar` 才能过编译 |
 
 ---
 

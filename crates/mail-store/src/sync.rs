@@ -494,24 +494,36 @@ impl Store {
         Ok(())
     }
 
-    /// 记录 SELECT 的结果：UIDVALIDITY、UIDNEXT 与未读数。
+    /// 记录 SELECT 的结果：UIDVALIDITY 与 UIDNEXT。
+    ///
+    /// 这里**不写未读数**。未读数必须等于"库里真正未读的条数"，才跟列表对得上；
+    /// 服务器的 `UNSEEN` 包含本地还没拉下来的邮件，抄过来会让徽标比能看到的未读多，
+    /// 本地标已读后下次同步还会被抄回去。未读数由插入邮件与 `set_message_read` 维护。
     pub fn update_folder_select(
         &self,
         folder_id: i64,
         uidvalidity: Option<u32>,
         uidnext: Option<u32>,
-        unread_count: i64,
     ) -> Result<(), StoreError> {
         self.conn().execute(
-            "UPDATE folder SET uidvalidity = ?2, uidnext = ?3, unread_count = ?4,
+            "UPDATE folder SET uidvalidity = ?2, uidnext = ?3,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?1",
-            rusqlite::params![
-                folder_id,
-                uidvalidity.map(i64::from),
-                uidnext.map(i64::from),
-                unread_count,
-            ],
+            rusqlite::params![folder_id, uidvalidity.map(i64::from), uidnext.map(i64::from),],
+        )?;
+        Ok(())
+    }
+
+    /// 直接设置文件夹未读数。
+    ///
+    /// 只给测试和"库里还没有这封邮件"的初始化场景用；正常流程靠插入邮件与
+    /// `set_message_read` 维护，别在同步里拿服务器数字覆盖本地。
+    pub fn set_folder_unread_count(&self, folder_id: i64, unread_count: i64) -> Result<(), StoreError> {
+        self.conn().execute(
+            "UPDATE folder SET unread_count = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            rusqlite::params![folder_id, unread_count.max(0)],
         )?;
         Ok(())
     }
@@ -597,6 +609,23 @@ impl Store {
                     i64::from(message.uid),
                     i64::from(message.has_attachments),
                 ])?;
+            }
+        }
+        // 本批插入完，重算涉及文件夹的未读数。只算一次聚合，不逐封加减，
+        // 这样无论插入多少封，徽标都等于"库里真正未读的条数"。
+        {
+            let mut folders: Vec<i64> = messages.iter().map(|message| message.folder_id).collect();
+            folders.sort_unstable();
+            folders.dedup();
+            let mut refresh = tx.prepare(
+                "UPDATE folder SET
+                     unread_count = (SELECT COUNT(*) FROM message m
+                                     WHERE m.folder_id = folder.id AND m.is_read = 0),
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?1",
+            )?;
+            for folder_id in folders {
+                refresh.execute([folder_id])?;
             }
         }
         tx.commit()?;
@@ -1223,8 +1252,9 @@ mod tests {
             .upsert_folder(account_id, "INBOX", "/", FolderKind::Inbox)
             .expect("插入");
         store
-            .update_folder_select(id, Some(42), Some(1000), 3)
+            .update_folder_select(id, Some(42), Some(1000))
             .expect("记录选择");
+        store.set_folder_unread_count(id, 3).expect("未读数");
         store.set_folder_synced_min_uid(id, Some(500)).expect("断点");
         store.touch_folder_synced_at(id).expect("时间");
 

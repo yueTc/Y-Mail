@@ -277,7 +277,7 @@ describe("顶部统一区入口", () => {
       "垃圾邮件",
       "已删除",
       "测试账号",
-      "＋ 添加邮箱",
+      "添加邮箱",
     ]);
 
     const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>(".sidebar-view-item"));
@@ -560,7 +560,7 @@ describe("邮箱栏右键添加和删除", () => {
   it("空白处右键可以添加邮箱，原有添加按钮继续保留", async () => {
     render(<InboxPanel />);
     await screen.findByRole("button", { name: /测试账号/ });
-    expect(screen.getByRole("button", { name: "＋ 添加邮箱" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "添加邮箱" })).toBeTruthy();
     fireEvent.contextMenu(screen.getByRole("complementary", { name: "邮箱栏" }));
     const menu = screen.getByRole("menu", { name: "邮箱菜单" });
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["添加邮箱"]);

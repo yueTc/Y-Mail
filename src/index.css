@@ -1397,14 +1397,17 @@ textarea:focus {
 }
 
 .reader-head-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "subject pills actions"
+    "translation translation translation";
+  align-items: start;
+  gap: 4px 6px;
 }
 
 .reader-subject {
-  flex: 1 1 auto;
+  grid-area: subject;
   min-width: 0;
   margin: 0;
   font-size: 1.02rem;
@@ -1413,8 +1416,9 @@ textarea:focus {
   word-break: break-word;
 }
 
-/* 星标固定在标题行最右侧；标题吃掉剩余宽度。 */
+/* 星标贴着标签胶囊；翻译工具单独占用下一行，不再撑开星标前的空白。 */
 .reader-flag {
+  grid-area: actions;
   flex: none;
   margin-left: 0;
 }
@@ -3748,14 +3752,16 @@ body.screenshot-body {
 
 /* 读信页的胶囊行：排在标题和星标之间，标签多时在本区域内换行。 */
 .reader-group-pills {
+  grid-area: pills;
   flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
+  justify-self: end;
   gap: 6px;
   min-width: 0;
-  max-width: min(50%, 28rem);
+  max-width: 28rem;
   padding: 2px 0;
 }
 
@@ -4077,4 +4083,48 @@ body.screenshot-body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+/* 行内转圈：AI 请求跑着的时候用，不遮正文、不锁弹窗。 */
+.inline-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  flex: none;
+  vertical-align: middle;
+}
+.inline-spinner-circle {
+  width: 0.85em;
+  height: 0.85em;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: inline-spinner-spin 0.9s linear infinite;
+}
+@keyframes inline-spinner-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* 关掉动画偏好的人：换成半透明静止圈，不转也能看出"有事在跑"。 */
+@media (prefers-reduced-motion: reduce) {
+  .inline-spinner-circle {
+    animation: none;
+    border-top-color: currentColor;
+    opacity: 0.6;
+  }
+}
+/* 授权弹窗里的「以后不再提示」勾选：一行放下，说明字小一点。 */
+.ai-modal-remember {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0 0;
+  font-size: 0.9em;
+  line-height: 1.4;
+}
+.ai-modal-remember input {
+  margin-top: 2px;
+  flex: none;
 }

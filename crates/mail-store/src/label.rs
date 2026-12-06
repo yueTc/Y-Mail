@@ -481,6 +481,17 @@ impl Store {
         if label.is_fallback {
             return Err(StoreError::InvalidData("兜底标签不能删除".to_string()));
         }
+        // 先把落在这个标签上的邮件挪到本组兜底标签，再删标签本身。
+        // message_label.label_id 是 ON DELETE CASCADE，直接删会让这些邮件在这个组里
+        // 连分类结果都没有，界面上看起来像"从没分过类"，也找不回来。
+        if let Some(fallback) = self.fallback_group_label(group_id)? {
+            self.conn().execute(
+                "UPDATE message_label
+                 SET label_id = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE group_id = ?2 AND label_id = ?1",
+                rusqlite::params![id, group_id, fallback.id],
+            )?;
+        }
         self.conn().execute(
             "DELETE FROM mail_label WHERE id = ?1 AND group_id = ?2",
             rusqlite::params![id, group_id],
@@ -1343,7 +1354,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_label_clears_its_message_rows() {
+    fn deleting_a_label_moves_its_message_rows_to_the_fallback() {
         let store = store();
         let message = seeded_messages(&store, &[200])[0];
         let custom = store.create_mail_label("项目").expect("新增标签");
@@ -1352,7 +1363,14 @@ mod tests {
             .expect("贴标签");
 
         store.delete_mail_label(custom).expect("删标签");
-        assert!(store.get_message_label(message).expect("查").is_none());
+        let (label, _, _) = store
+            .get_message_label(message)
+            .expect("查")
+            .expect("这封邮件在该组里应该还有一条结果");
+        assert!(
+            label.is_fallback,
+            "应回落到兜底标签而不是把这封邮件的分类结果整行删掉"
+        );
     }
 
     #[test]

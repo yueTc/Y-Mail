@@ -189,6 +189,48 @@ fn row_to_attachment(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredAttachme
     })
 }
 
+/// 列表摘要最长保留多少个字（按字符算，不是字节）。
+const SNIPPET_CHARS: usize = 120;
+
+/// 把正文压成一行、截到固定长度，供列表显示。
+fn make_snippet(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= SNIPPET_CHARS {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(SNIPPET_CHARS).collect();
+    out.push('…');
+    out
+}
+
+/// 从已清洗的 HTML 里抠出纯文字（丢掉 `<` 到 `>` 之间的标签）。
+///
+/// 只用于生成列表摘要，不参与渲染，也不当成可信内容。
+fn snippet_from_html(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    make_snippet(&text)
+}
+
+/// 摘要优先取纯文本，没有纯文本才从 HTML 里抠字；两者都没有就留空。
+fn build_snippet(text_plain: Option<&str>, html_sanitized: Option<&str>) -> String {
+    match text_plain {
+        Some(plain) if !plain.trim().is_empty() => make_snippet(plain),
+        _ => html_sanitized.map(snippet_from_html).unwrap_or_default(),
+    }
+}
+
 impl Store {
     /// 读取一封邮件的正文缓存；没有缓存返回 None。
     pub fn get_message_body(&self, message_id: i64) -> Result<Option<StoredMessageBody>, StoreError> {
@@ -203,13 +245,15 @@ impl Store {
     /// 写入或更新一封邮件的正文缓存，并把正文状态标为就绪。
     ///
     /// 正文与状态必须一起落地：只写了正文没标状态，界面会一直显示"正在取正文"，
-    /// 下次还会重复抓一遍。
+    /// 下次还会重复抓一遍。顺手把列表摘要（`message.snippet`）一起写上——
+    /// 这一列在此之前全仓没有写入点，列表里的摘要永远是空串。
     pub fn save_message_body(
         &self,
         message_id: i64,
         text_plain: Option<&str>,
         html_sanitized: Option<&str>,
     ) -> Result<(), StoreError> {
+        let snippet = build_snippet(text_plain, html_sanitized);
         let tx = self.conn().unchecked_transaction()?;
         tx.execute(
             "INSERT INTO message_body (message_id, text_plain, html_sanitized, fetched_at)
@@ -222,9 +266,10 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE message SET body_state = ?2,
+                 snippet = ?3,
                  updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?1",
-            rusqlite::params![message_id, BodyState::Ready.as_str()],
+            rusqlite::params![message_id, BodyState::Ready.as_str(), snippet],
         )?;
         tx.commit()?;
         Ok(())
@@ -380,7 +425,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{AttachmentState, BodyState, NewAttachment};
+    use super::{AttachmentState, BodyState, NewAttachment, SNIPPET_CHARS};
     use crate::Store;
 
     /// 打开内存库并跑完全部迁移。
@@ -449,6 +494,56 @@ mod tests {
                 .folder_path,
             "INBOX"
         );
+    }
+
+    #[test]
+    fn 写完正文后列表摘要一起落地() {
+        let store = store();
+        let message_id = seed(&store);
+        store
+            .save_message_body(message_id, Some("  你好 \n 世界  "), Some("<p>你好</p>"))
+            .expect("写正文");
+        let snippet: String = store
+            .raw_connection_for_test()
+            .query_row(
+                "SELECT snippet FROM message WHERE id = ?1",
+                rusqlite::params![message_id],
+                |row| row.get(0),
+            )
+            .expect("读摘要");
+        assert_eq!(snippet, "你好 世界");
+
+        // 没有纯文本时从 HTML 里抠字，标签不该漏进摘要。
+        store
+            .save_message_body(message_id, None, Some("<p>只有<b>html</b></p>"))
+            .expect("写正文");
+        let snippet: String = store
+            .raw_connection_for_test()
+            .query_row(
+                "SELECT snippet FROM message WHERE id = ?1",
+                rusqlite::params![message_id],
+                |row| row.get(0),
+            )
+            .expect("读摘要");
+        assert!(snippet.contains("只有"), "{snippet}");
+        assert!(snippet.contains("html"), "{snippet}");
+        assert!(!snippet.contains('<'), "{snippet}");
+
+        // 超长正文被截断，末尾有省略号。
+        let long = "字".repeat(400);
+        store
+            .save_message_body(message_id, Some(&long), None)
+            .expect("写正文");
+        let snippet: String = store
+            .raw_connection_for_test()
+            .query_row(
+                "SELECT snippet FROM message WHERE id = ?1",
+                rusqlite::params![message_id],
+                |row| row.get(0),
+            )
+            .expect("读摘要");
+        assert_eq!(snippet.chars().count(), SNIPPET_CHARS + 1);
+        assert!(snippet.ends_with('…'));
     }
 
     #[test]

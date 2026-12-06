@@ -22,6 +22,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    // 默认每个测试文件起一个进程（这里 46 个文件就要重建 46 次 jsdom），
+    // 换线程池后同一批测试共用一个进程，省掉重复启动的开销。
+    pool: "threads",
   },
   build: {
     // 桌面端只跑在 WebView2（Chromium 内核）上，无需兼容老浏览器。
@@ -29,5 +32,26 @@ export default defineConfig({
     // 生产包不带源码映射：开了会让 dist 多出一个 4.6 MB 的 .js.map，
     // 而这个包要整个塞进安装程序里；WebView2 的报错本来也看不到映射后的栈。
     sourcemap: false,
+    // 单文件 1 MB 会让启动时把编辑器、图标库一起解析完才出界面。
+    // 按来源切成几块：编辑器只在写邮件时才加载，启动时不必付这份代价。
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (!id.includes("node_modules")) {
+            return undefined;
+          }
+          if (/[\\/]node_modules[\\/](@tiptap|prosemirror)/.test(id)) {
+            return "editor";
+          }
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+            return "react";
+          }
+          if (/[\\/]node_modules[\\/]@tauri-apps/.test(id)) {
+            return "tauri";
+          }
+          return "vendor";
+        },
+      },
+    },
   },
 });

@@ -734,9 +734,14 @@ impl ImapClient {
         }
     }
 
+    /// 取下一个命令标签（`a001`、`a002`……）。
+    ///
+    /// 到 999 之后接着往上走，不回到 1：回绕会把仍在流水线里的旧 `a001`
+    /// 和新发的 `a001` 混起来，长连接上就会把上一条命令的应答当成这一条的。
     fn next_tag(&mut self) -> String {
         let value = self.tag;
-        self.tag = if self.tag >= 999 { 1 } else { self.tag + 1 };
+        // 上限留到 99999：一天几千条命令也够用很久，真到这一步说明连接该重建了。
+        self.tag = if self.tag >= 99_999 { 1 } else { self.tag + 1 };
         format!("a{value:03}")
     }
 

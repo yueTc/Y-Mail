@@ -24,6 +24,8 @@ import {
   type Signature,
 } from "./api";
 import AiAuthorizationDialog from "./AiAuthorizationDialog";
+import InlineSpinner from "./InlineSpinner";
+import { rememberSkipAuthorize, shouldSkipAuthorize } from "./aiAuthorizePrefs";
 import {
   mergeAttachments,
   pathsToAttachments,
@@ -659,6 +661,17 @@ export default function ComposePanel({ request, accounts, onClose, onSent, aiEna
           setAiAction(undefined);
           return;
         }
+        // 之前勾过「以后不再提示」：直接拿这次授权调用，不再弹窗。
+        if (shouldSkipAuthorize(action)) {
+          const result =
+            action === "polish"
+              ? await api.polishText(source, preview.authorizationToken)
+              : await api.draftText(source, preview.authorizationToken);
+          applyAiText(result.text);
+          setAiDowngraded(result.thinkingDowngraded);
+          setAiAction(undefined);
+          return;
+        }
         setAiAuth(preview);
       } catch (caught) {
         setAiError(describeError(caught));
@@ -671,26 +684,32 @@ export default function ComposePanel({ request, accounts, onClose, onSent, aiEna
   );
 
   /** 用户确认后才真正调用模型；结果只写回纯文本正文框。 */
-  const confirmAi = useCallback(async () => {
-    if (!aiAuth || !aiAction) return;
-    const source = aiAction === "polish" ? bodyText.trim() : aiInstruction.trim();
-    setAiBusy(true);
-    setAiError("");
-    try {
-      const result =
-        aiAction === "polish"
-          ? await api.polishText(source, aiAuth.authorizationToken)
-          : await api.draftText(source, aiAuth.authorizationToken);
-      applyAiText(result.text);
-      setAiDowngraded(result.thinkingDowngraded);
+  const confirmAi = useCallback(
+    async (remember: boolean) => {
+      if (!aiAuth || !aiAction) return;
+      const source = aiAction === "polish" ? bodyText.trim() : aiInstruction.trim();
+      const token = aiAuth.authorizationToken;
+      if (remember) rememberSkipAuthorize(aiAction);
+      // 先收弹窗，进度交给按钮旁的小圈。
       setAiAuth(undefined);
       setAiAction(undefined);
-    } catch (caught) {
-      setAiError(describeError(caught));
-    } finally {
-      setAiBusy(false);
-    }
-  }, [aiAction, aiAuth, aiInstruction, bodyText, applyAiText]);
+      setAiBusy(true);
+      setAiError("");
+      try {
+        const result =
+          aiAction === "polish"
+            ? await api.polishText(source, token)
+            : await api.draftText(source, token);
+        applyAiText(result.text);
+        setAiDowngraded(result.thinkingDowngraded);
+      } catch (caught) {
+        setAiError(describeError(caught));
+      } finally {
+        setAiBusy(false);
+      }
+    },
+    [aiAction, aiAuth, aiInstruction, bodyText, applyAiText],
+  );
 
   /** 保存签名。 */
   const handleSaveSignature = useCallback(async () => {
@@ -861,12 +880,11 @@ export default function ComposePanel({ request, accounts, onClose, onSent, aiEna
       {aiAuth && aiAction && (
         <AiAuthorizationDialog
           preview={aiAuth}
-          busy={aiBusy}
           onCancel={() => {
             setAiAuth(undefined);
             setAiAction(undefined);
           }}
-          onConfirm={() => void confirmAi()}
+          onConfirm={(remember) => void confirmAi(remember)}
         />
       )}
       {loading && <p className="hint">{t("正在准备内容……")}</p>}
@@ -958,8 +976,10 @@ export default function ComposePanel({ request, accounts, onClose, onSent, aiEna
               onClick={() => void previewAi("polish")}
               title={aiEnabled ? t("润色正文") : t("需先在设置里启用 AI 站点")}
             >
-              {aiBusy && aiAction === "polish" ? t("润色中……") : aiEnabled ? t("AI 润色") : t("AI 润色（需启用）")}
+              {aiEnabled ? t("AI 润色") : t("AI 润色（需启用）")}
             </button>
+            {/* 进度用小圈表示，按钮文字不改成"润色中……"。 */}
+            {aiBusy && aiAction === "polish" && <InlineSpinner label={t("正在润色正文")} />}
             <label>
               {t("起草要求")}<input
                 aria-label={t("起草要求")}
@@ -975,8 +995,9 @@ export default function ComposePanel({ request, accounts, onClose, onSent, aiEna
               onClick={() => void previewAi("draft")}
               title={aiEnabled ? t("按起草要求生成内容") : t("需先在设置里启用 AI 站点")}
             >
-              {aiBusy && aiAction === "draft" ? t("起草中……") : aiEnabled ? t("AI 起草") : t("AI 起草（需启用）")}
+              {aiEnabled ? t("AI 起草") : t("AI 起草（需启用）")}
             </button>
+            {aiBusy && aiAction === "draft" && <InlineSpinner label={t("正在起草正文")} />}
           </div>
           {aiDowngraded && <p className="hint">{t("该模型不支持所选思考程度，已按默认调用。")}</p>}
           {aiError && <p className="error">{t("AI 操作失败：")}{aiError}</p>}

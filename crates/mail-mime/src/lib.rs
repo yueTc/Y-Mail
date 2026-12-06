@@ -17,7 +17,10 @@ pub use parse::{
     attachment_content, contains_blocked_remote_images, parse_message, ParseError, ParsedAttachment,
     ParsedInlineImage, ParsedMessage, MAX_MESSAGE_BYTES,
 };
-pub use sanitize::{is_remote_image_url, restore_remote_images, sanitize_html, REMOTE_SRC_ATTRIBUTE};
+pub use sanitize::{
+    count_blocked_remote_images, is_remote_image_url, restore_remote_images, sanitize_html,
+    REMOTE_SRC_ATTRIBUTE,
+};
 
 /// 本 crate 的用途标识，供工作区自检与日志使用。
 pub const CRATE_PURPOSE: &str = "MIME 解析与 HTML 清洗";

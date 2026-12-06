@@ -74,7 +74,6 @@ export const EN: Record<string, string> = {
   "「未读邮件」已经只看未读了": "“Unread” is already showing unread only",
   "」， 请确认目标后再发送。": "”. Please confirm the target before sending.",
   "• 列表": "• List",
-  "＋ 添加邮箱": "+ Add mailbox",
   "｜": " | ",
   "｜账号范围 ": " | account scope ",
   "1. 列表": "1. List",
@@ -1045,4 +1044,10 @@ export const EN: Record<string, string> = {
   "按本地标签筛选，例如 tag:内容分类:账单。": "Filter by a local tag, e.g. tag:内容分类:账单.",
   "多个条件用空格连接，需要同时满足。": "Separate conditions with spaces; all conditions must match.",
   "知道了": "Got it",
+  "以后不再提示（同一个功能直接调用，可随时改回来）":
+    "Don't ask again (this feature will just run; you can change it back anytime)",
+  "正在翻译这封邮件": "Translating this message",
+  "正在摘要这封邮件": "Summarizing this message",
+  "正在润色正文": "Polishing the draft",
+  "正在起草正文": "Drafting the message",
 };

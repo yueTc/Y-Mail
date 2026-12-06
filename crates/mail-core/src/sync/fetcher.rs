@@ -86,15 +86,12 @@ pub(super) async fn sync_folder(
             .set_folder_synced_min_uid(folder_id, None)
             .map_err(Failure::store)?;
     }
+    // 只记 UIDVALIDITY 与 UIDNEXT；未读数由本地邮件自身维护，不抄服务器的 UNSEEN
+    // （它包含本地还没拉下来的邮件，抄过来徽标就和列表对不上）。
     {
         let store = lock_store(&ctx.store);
         store
-            .update_folder_select(
-                folder_id,
-                status.uidvalidity,
-                status.uidnext,
-                i64::from(status.unseen),
-            )
+            .update_folder_select(folder_id, status.uidvalidity, status.uidnext)
             .map_err(Failure::store)?;
     }
 
@@ -351,8 +348,11 @@ fn insert_metas(ctx: &Arc<WorkerContext>, folder_id: i64, metas: Vec<MessageMeta
 fn to_new_message(account_id: i64, folder_id: i64, meta: MessageMeta) -> NewMessage {
     let envelope = meta.envelope;
     let from = envelope.from.first();
-    let date_utc = parse_mail_date(&envelope.date)
-        .or_else(|| parse_mail_date(&meta.internal_date))
+    // 时间优先用服务器的 INTERNALDATE（收信时间，服务器说了算，发件人改不了），
+    // 其次才是邮件头里的 Date。反过来会让"发件人随手写个乱日期"的邮件每次都
+    // 以当前时间入库，常年顶在列表最前面。
+    let date_utc = parse_mail_date(&meta.internal_date)
+        .or_else(|| parse_mail_date(&envelope.date))
         .unwrap_or_else(|| format_iso8601_utc(unix_now()));
     let upper: Vec<String> = meta.flags.iter().map(|flag| flag.to_ascii_uppercase()).collect();
     let has = |name: &str| upper.iter().any(|flag| flag == name);

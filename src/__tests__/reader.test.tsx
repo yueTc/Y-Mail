@@ -423,19 +423,22 @@ describe("读信页的标签组胶囊", () => {
     ],
   };
 
-  it("标签排在标题和星标之间", async () => {
+  it("标签排在标题和右侧操作区之间", async () => {
     render(<MessageReader message={MESSAGE_WITH_RESULTS} onToggleFlag={() => {}} />);
 
     const pill = await screen.findByRole("button", { name: "账单" });
     const group = pill.closest(".reader-group-pills");
     const subject = screen.getByRole("heading", { level: 3, name: "测试邮件" });
     const flag = screen.getByRole("button", { name: "标红这封邮件" });
+    const actions = flag.closest(".reader-head-actions");
     const head = subject.parentElement;
 
     expect(group).not.toBeNull();
     expect(head).toBe(group?.parentElement);
-    expect(head).toBe(flag.parentElement);
-    expect(Array.from(head?.children ?? [])).toEqual([subject, group, flag]);
+    expect(head).toBe(actions?.parentElement);
+    expect(Array.from(head?.children ?? [])).toEqual([subject, group, actions]);
+    expect(actions?.querySelector(".reader-translation-bar")).not.toBeNull();
+    expect(actions?.querySelector(".reader-translate-button")).not.toBeNull();
   });
 
   it("读信页显示各组胶囊，打分胶囊带颜色分档", async () => {

@@ -354,7 +354,7 @@ async fn uidvalidity变化会清空重建() {
             .upsert_folder(id, "INBOX", "/", FolderKind::Inbox)
             .expect("建文件夹");
         store
-            .update_folder_select(folder_id, Some(42), Some(9), 0)
+            .update_folder_select(folder_id, Some(42), Some(9))
             .expect("旧选择");
         store
             .set_folder_synced_min_uid(folder_id, Some(1))
