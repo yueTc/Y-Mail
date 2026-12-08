@@ -13,17 +13,20 @@ import { UPDATE_NOTIFIED_VERSION_KEY } from "../updateNotice";
 vi.mock("../api", () => ({
   describeError: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   api: {
+    appVersion: vi.fn().mockResolvedValue("0.1.2"),
     getAppSettings: vi.fn(),
     checkForUpdate: vi.fn(),
   },
 }));
 
 // 只留设置页这条线；其它重面板换空壳，免得拖进网络和编辑器。
-vi.mock("../InboxPanel", () => ({ default: () => null }));
+vi.mock("../InboxPanel", () => ({
+  default: (props: { settingsContent?: ReactNode }) => <>{props.settingsContent}</>,
+}));
 vi.mock("../ContactsWorkspace", () => ({ default: () => null }));
 vi.mock("../FirstRunWizard", () => ({ default: () => null }));
 vi.mock("../WorkspaceShell", () => ({
-  default: (props: { settings: ReactNode }) => <>{props.settings}</>,
+  default: (props: { inbox: ReactNode }) => <>{props.inbox}</>,
 }));
 vi.mock("../SettingsWorkspace", () => ({
   default: (props: {

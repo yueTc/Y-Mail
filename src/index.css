@@ -7,6 +7,7 @@
   line-height: 1.6;
   /* 颜色令牌：背景、面板、边框、正文、次要文字、强调色、成功、警告、危险、遮罩。 */
   --bg: #f5f6f8;
+  --app-background: var(--bg);
   --surface: #ffffff;
   --panel-bg: rgba(255, 255, 255, 0.72);
   --panel-solid: #ffffff;
@@ -73,7 +74,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: var(--bg);
+  background: var(--app-background);
   color: var(--text);
 }
 
@@ -595,6 +596,7 @@ textarea:focus {
 /* ---------- 应用标题栏与统一收件箱三栏布局 ---------- */
 
 .app-titlebar {
+  position: relative;
   display: flex;
   flex: 0 0 46px;
   align-items: stretch;
@@ -608,6 +610,8 @@ textarea:focus {
 }
 
 .app-titlebar-leading {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: none;
   align-items: center;
@@ -615,10 +619,14 @@ textarea:focus {
   padding: 0 10px 0 12px;
 }
 
-/* 标题栏不再单独画右边线，由下方拖动条统一向上延伸，避免双线和错位。 */
+/* 标题栏整条沿用第一栏底色，不再让品牌区形成独立色块。 */
+.inbox-titlebar {
+  background: var(--inbox-highlight-bg);
+}
+
 .inbox-titlebar .app-titlebar-leading {
   border-right: 0;
-  background: var(--inbox-highlight-bg);
+  background: transparent;
 }
 
 .app-brand {
@@ -663,12 +671,28 @@ textarea:focus {
   overflow: hidden;
 }
 
+/* 搜索框按邮件列表和读信区合起来的范围居中，不被右侧操作按钮挤偏。 */
+.app-titlebar-center.is-overlay {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  z-index: 1;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.app-titlebar-center.is-overlay > * {
+  pointer-events: auto;
+}
+
 .app-titlebar-drag {
   flex: 1 1 auto;
   min-width: 24px;
 }
 
 .app-titlebar-actions {
+  position: relative;
+  z-index: 2;
   display: flex;
   flex: none;
   align-items: center;
@@ -808,7 +832,7 @@ textarea:focus {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--app-background);
 }
 
 .app-head {
@@ -849,6 +873,22 @@ textarea:focus {
   align-items: stretch;
   height: auto;
   min-height: 0;
+  /* 圆角缺口透出第一栏颜色，让标题栏和邮箱栏延续成同一块表面。 */
+  background: var(--inbox-highlight-bg);
+}
+
+/* 设置嵌在收件箱里，横跨原来的邮件列表和读信区两栏。 */
+.inbox-settings-pane {
+  grid-column: 3 / -1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-top-left-radius: 12px;
+  background: var(--panel-bg);
+}
+
+.inbox-settings-pane[hidden] {
+  display: none;
 }
 
 .inbox-sidebar,
@@ -866,7 +906,8 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   padding: 10px 12px 8px;
-  background: var(--inbox-highlight-bg);
+  /* 第一栏只借下面整块布局的底色，避免半透明材质叠两层后比标题栏更白。 */
+  background: transparent;
   overflow: hidden;
 }
 
@@ -917,6 +958,12 @@ textarea:focus {
 .mailbox-settings-button:hover {
   background: var(--state-hover-bg);
   color: var(--text);
+}
+
+.mailbox-settings-button.is-active {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
 }
 
 .mailbox-account-button:focus-visible,
@@ -1167,6 +1214,7 @@ textarea:focus {
 .inbox-main {
   display: flex;
   flex-direction: column;
+  border-top-left-radius: 12px;
 }
 
 
@@ -1458,6 +1506,46 @@ textarea:focus {
   opacity: 0.9;
 }
 
+.appearance-opacity-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  max-width: 420px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--field-bg) 58%, transparent);
+}
+
+.appearance-opacity-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.appearance-opacity-value {
+  min-width: 46px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.appearance-opacity-setting input[type="range"] {
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .appearance-swatches {
   display: flex;
   flex-wrap: wrap;
@@ -1627,9 +1715,20 @@ textarea:focus {
   transform: translateX(-50%);
 }
 
-/* 收件箱分栏线从窗口顶部起画，和标题栏融成同一块连续表面。 */
-.inbox-layout > .pane-resizer::before {
-  inset-block: -46px 0;
+/* 分栏线不再伸进标题栏；第一栏右侧从内容圆角结束后开始画线。 */
+.inbox-layout > .pane-resizer.inbox-sidebar-resizer::before {
+  inset-block: 12px 0;
+}
+
+/* 设置打开时左侧邮箱栏仍保留，但这条线不再穿过标题栏，避免形成突兀的硬分界。 */
+.inbox-layout.is-settings-open > .pane-resizer::before {
+  background: transparent;
+}
+
+/* 第一栏与右侧内容之间平时不画线；鼠标靠近时再用强调色提示可拖动。 */
+.inbox-layout > .pane-resizer.inbox-sidebar-resizer:not(:hover):not(:focus-visible):not([data-dragging])::before,
+.inbox-layout > .pane-resizer.inbox-reader-resizer:not(:hover):not(:focus-visible):not([data-dragging])::before {
+  background: transparent;
 }
 
 .pane-resizer:hover::before,
@@ -2357,6 +2456,16 @@ textarea:focus {
   overflow: hidden;
 }
 
+/* 嵌入收件箱时不再重复画标题栏，区域紧贴右侧两栏。 */
+.settings-page-embedded {
+  background: var(--panel-bg);
+}
+
+.settings-page-embedded .settings-workspace {
+  gap: 0;
+  padding: 10px 12px 12px;
+}
+
 /* 左栏宽度和拖动条宽度都由界面按当前窗口算，写进 grid 模板。 */
 .settings-columns {
   display: grid;
@@ -2670,6 +2779,131 @@ textarea:focus {
   .settings-workspace .appearance-setting {
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
+  }
+}
+
+/* 嵌入设置保持纯两栏：分类栏跟随邮件列表，内容栏跟随读信区。 */
+.settings-page-embedded .settings-workspace {
+  gap: 0;
+  padding: 0;
+}
+
+.settings-page-embedded .settings-nav {
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 0;
+  background: var(--panel-bg);
+}
+
+.settings-page-embedded .settings-nav-list {
+  gap: 2px;
+}
+
+.settings-page-embedded .settings-nav-item {
+  min-height: 40px;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.settings-page-embedded .settings-nav-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.settings-page-embedded .settings-nav-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-page-embedded .settings-nav-item:hover:not(.active) {
+  background: var(--state-hover-bg);
+  color: var(--text);
+}
+
+.settings-page-embedded .settings-nav-item.active {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.settings-page-embedded .settings-content {
+  padding: 12px 14px 24px;
+}
+
+.settings-page-embedded .settings-group {
+  width: 100%;
+  gap: 0;
+}
+
+.settings-page-embedded .settings-group-title {
+  margin: 0;
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 1.02rem;
+}
+
+.settings-page-embedded .settings-group > .panel {
+  min-width: 0;
+  margin: 0;
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-page-embedded .settings-group > .panel:last-child {
+  border-bottom: 0;
+}
+
+.settings-page-embedded .settings-subtitle {
+  margin-bottom: 10px;
+  font-size: 0.92rem;
+}
+
+.settings-page-embedded .switch-row {
+  gap: 20px;
+  padding: 10px 0;
+}
+
+.settings-page-embedded .switch-row:first-child {
+  padding-top: 0;
+}
+
+.settings-page-embedded .switch-row:last-child {
+  padding-bottom: 0;
+}
+
+.settings-page-embedded .settings-group .hint,
+.settings-page-embedded .settings-group .error {
+  font-size: var(--font-small);
+}
+
+@media (max-width: 760px) {
+  .settings-page-embedded .settings-nav {
+    padding: 8px 4px;
+  }
+
+  .settings-page-embedded .settings-content {
+    padding: 14px 12px 22px;
+  }
+
+  .settings-page-embedded .settings-group > .panel {
+    padding: 14px 0;
   }
 }
 /* ===== 通讯录页（三栏：分组栏 / 列表栏 / 详情栏） ===== */
@@ -3069,7 +3303,7 @@ textarea:focus {
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: var(--panel-bg);
+  background: var(--panel-solid);
   overflow-y: auto;
 }
 

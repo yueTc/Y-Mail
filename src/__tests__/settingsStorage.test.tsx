@@ -1,5 +1,6 @@
 //! 设置页存储目录与通知开关回归：单目录输入、迁移确认、打开目录。
 
+import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -42,12 +43,15 @@ vi.mock("../InboxPanel", () => ({
     githubProfile,
     onOpenSettings,
     onOpenSyncSettings,
+    settingsContent,
   }: {
     githubProfile?: GitHubLoginView | null;
     onOpenSettings?: () => void;
     onOpenSyncSettings?: () => void;
+    settingsContent?: ReactNode;
   }) => (
     <div>
+      {settingsContent}
       <button type="button" aria-label="GitHub 账号" onClick={onOpenSyncSettings}>
         {githubProfile?.avatarDataUrl ? (
           <img src={githubProfile.avatarDataUrl} alt="GitHub 头像" />
@@ -513,12 +517,12 @@ describe("邮箱栏底部账号与设置入口", () => {
     await openCategory("存储");
     const dataDir = await screen.findByRole("textbox");
     fireEvent.change(dataDir, { target: { value: "D:/未保存目录" } });
-    fireEvent.click(screen.getByRole("button", { name: "返回收件箱" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     fireEvent.click(account);
     expect(screen.getByRole("button", { name: "同步" }).getAttribute("aria-current")).toBe("true");
 
     fireEvent.click(screen.getByRole("button", { name: "用 GitHub 登录" }));
-    fireEvent.click(screen.getByRole("button", { name: "返回收件箱" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     await waitFor(() =>
       expect(within(account).getByRole("img").getAttribute("src")).toBe(profile.avatarDataUrl),
     );
@@ -530,10 +534,10 @@ describe("邮箱栏底部账号与设置入口", () => {
 
     await openCategory("存储");
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("D:/未保存目录");
-    fireEvent.click(screen.getByRole("button", { name: "返回收件箱" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(screen.getByRole("button", { name: "存储" }).getAttribute("aria-current")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "返回收件箱" }));
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
     fireEvent.click(account);
     expect(screen.getByRole("button", { name: "同步" }).getAttribute("aria-current")).toBe("true");
   });

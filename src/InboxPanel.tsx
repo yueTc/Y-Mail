@@ -13,6 +13,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
@@ -36,6 +37,7 @@ import {
   type SyncStatus,
 } from "./api";
 import AccountRailButton from "./AccountRailButton";
+import type { AccountSetupPromptMode } from "./accountSetupPrompt";
 import AppTitleBar, { AppBrand } from "./AppTitleBar";
 import ComposePanel, { type ComposeRequest } from "./ComposePanel";
 import MessageReader from "./MessageReader";
@@ -580,12 +582,22 @@ type InboxPanelProps = {
   githubProfile?: GitHubLoginView | null;
   /** 设置同步导入账号后由外层递增，触发邮箱栏和邮件列表重读。 */
   accountsVersion?: number;
+  /** 自动打开添加邮箱：初次安装只在缺账号时弹，版本更新后强制弹一次。 */
+  autoOpenAccountSetupMode?: AccountSetupPromptMode | null;
+  /** 自动添加邮箱请求已处理，通知外层清掉，避免重复触发。 */
+  onAutoOpenAccountSetupHandled?: () => void;
   /** 顶栏「通讯录」入口。 */
   onOpenContacts?: () => void;
   /** 邮箱栏底部设置齿轮。 */
   onOpenSettings?: () => void;
   /** 邮箱栏底部账号头像；打开「同步」分类。 */
   onOpenSyncSettings?: () => void;
+  /** 设置打开时，再点齿轮或点邮箱目录就回到邮件列表。 */
+  onCloseSettings?: () => void;
+  /** 设置是否替换右侧邮件列表和读信区。 */
+  settingsOpen?: boolean;
+  /** 设置内容常驻挂载，关闭时只隐藏，避免丢掉未保存的表单。 */
+  settingsContent?: ReactNode;
 };
 
 /** 统一收件箱面板。 */
@@ -595,9 +607,14 @@ export default function InboxPanel({
   onNotificationOpen,
   githubProfile = null,
   accountsVersion = 0,
+  autoOpenAccountSetupMode = null,
+  onAutoOpenAccountSetupHandled,
   onOpenContacts,
   onOpenSettings,
   onOpenSyncSettings,
+  onCloseSettings,
+  settingsOpen = false,
+  settingsContent,
 }: InboxPanelProps) {
   const [summary, setSummary] = useState<InboxSummary>();
   const [folders, setFolders] = useState<InboxFolder[]>([]);
@@ -664,6 +681,7 @@ export default function InboxPanel({
   const consumedComposeSeed = useRef<InboxComposeSeed | undefined>(undefined);
   // 邮箱栏「添加邮箱」弹窗；保存成功后选中新账号。
   const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const autoOpenAccountSetupHandled = useRef(false);
   // 没有账号表示在邮箱栏空白处打开菜单。
   const [accountMenu, setAccountMenu] = useState<{ account?: AccountInboxSummary; x: number; y: number }>();
   const [deleteAccountConfirm, setDeleteAccountConfirm] = useState<AccountInboxSummary>();
@@ -917,6 +935,23 @@ export default function InboxPanel({
     setAccountRevision((current) => current + 1);
     void refreshSidebar();
   }, [accountsVersion, refreshSidebar]);
+
+  // 初次安装只在缺账号时弹；应用升级后即使已有账号也强制弹一次。
+  useEffect(() => {
+    if (autoOpenAccountSetupMode === null) {
+      autoOpenAccountSetupHandled.current = false;
+      return;
+    }
+    if (summary === undefined || autoOpenAccountSetupHandled.current) return;
+    autoOpenAccountSetupHandled.current = true;
+    if (
+      autoOpenAccountSetupMode === "always" ||
+      summary.accounts.length === 0
+    ) {
+      setAddAccountOpen(true);
+    }
+    onAutoOpenAccountSetupHandled?.();
+  }, [autoOpenAccountSetupMode, onAutoOpenAccountSetupHandled, summary]);
 
   // 邮箱栏右键菜单开着时，点别处 / 按 Esc / 一滚动就收起来。
   useEffect(() => {
@@ -1813,8 +1848,11 @@ export default function InboxPanel({
           leading={<AppBrand />}
           leadingWidth={widths.sidebar}
           className={sidebarCompact ? "inbox-titlebar is-sidebar-compact" : "inbox-titlebar"}
+          centerOverlay={!settingsOpen}
+          centerInsetStart={widths.sidebar}
           center={
-            <div className="inbox-search">
+            settingsOpen ? undefined : (
+            <div className="inbox-search" style={{ maxWidth: widths.list }}>
               {composeRequest && readingNotification && (
                 <button
                   type="button"
@@ -1884,9 +1922,10 @@ export default function InboxPanel({
                 )}
               </div>
             </div>
+            )
           }
-          centerWidth={widths.list}
           actions={
+            settingsOpen ? undefined : (
             <>
               <button
                 type="button"
@@ -1985,10 +2024,11 @@ export default function InboxPanel({
                 </svg>
               </button>
             </>
+            )
           }
         />
         <div
-          className="inbox-layout"
+          className={settingsOpen ? "inbox-layout is-settings-open" : "inbox-layout"}
           style={{
             gridTemplateColumns: `${widths.sidebar}px ${RESIZER_WIDTH}px ${widths.list}px ${RESIZER_WIDTH}px minmax(0, 1fr)`,
           }}
@@ -2004,7 +2044,10 @@ export default function InboxPanel({
           className="sidebar-compose"
           aria-label={t("写邮件")}
           title={t("写邮件")}
-          onClick={() => setComposeRequest({ kind: "new" })}
+          onClick={() => {
+            onCloseSettings?.();
+            setComposeRequest({ kind: "new" });
+          }}
         >
           <svg
             className="sidebar-compose-icon"
@@ -2036,6 +2079,7 @@ export default function InboxPanel({
               aria-label={t(view.label)}
               title={t(view.label)}
               onClick={() => {
+                onCloseSettings?.();
                 setSelectedAccount(undefined);
                 setSelectedFolder(undefined);
                 setFlaggedView(false);
@@ -2062,6 +2106,7 @@ export default function InboxPanel({
               aria-label={account.displayName || account.email}
               title={account.displayName || account.email}
               onClick={() => {
+                onCloseSettings?.();
                 setSelectedAccount(account.accountId);
                 setSelectedFolder(undefined);
                 setFlaggedView(false);
@@ -2101,6 +2146,7 @@ export default function InboxPanel({
                       aria-label={t("红旗邮件")}
                       title={t("这个账号里所有标红的邮件")}
                       onClick={() => {
+                        onCloseSettings?.();
                         setSelectedAccount(account.accountId);
                         setSelectedFolder(undefined);
                         setFlaggedView(true);
@@ -2122,6 +2168,7 @@ export default function InboxPanel({
                       title={folderLabel(entry.folder)}
                       onContextMenu={(event) => openFolderMenu(event, entry.folder)}
                       onClick={() => {
+                        onCloseSettings?.();
                         setSelectedAccount(entry.folder.accountId);
                         setSelectedFolder(entry.folder);
                         setFlaggedView(false);
@@ -2144,7 +2191,10 @@ export default function InboxPanel({
               className="sidebar-item sidebar-add-account"
               aria-label={t("添加邮箱")}
               title={t("添加邮箱")}
-              onClick={() => setAddAccountOpen(true)}
+              onClick={() => {
+                onCloseSettings?.();
+                setAddAccountOpen(true);
+              }}
             >
               {/* 加号已经由图标画出来了，文案里不再放全角＋，免得看起来是两个加号。 */}
               <SidebarEntryIcon kind="add" />
@@ -2158,10 +2208,11 @@ export default function InboxPanel({
               />
               <button
                 type="button"
-                className="mailbox-settings-button"
+                className={settingsOpen ? "mailbox-settings-button is-active" : "mailbox-settings-button"}
                 aria-label={t("设置")}
+                aria-pressed={settingsOpen}
                 title={t("设置")}
-                onClick={() => onOpenSettings?.()}
+                onClick={() => (settingsOpen ? onCloseSettings?.() : onOpenSettings?.())}
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -2180,6 +2231,7 @@ export default function InboxPanel({
           </aside>
 
       <PaneResizer
+        className="inbox-sidebar-resizer"
         label={t("邮箱栏宽度")}
         value={widths.sidebar}
         min={paneLimits.sidebar.min}
@@ -2189,6 +2241,8 @@ export default function InboxPanel({
         onCommit={persistPaneWidths}
       />
 
+      {!settingsOpen && (
+        <>
       <section className="inbox-main">
         {notificationError && <p className="error" role="alert">{notificationError}</p>}
         {error && (
@@ -2286,6 +2340,7 @@ export default function InboxPanel({
       </section>
 
       <PaneResizer
+        className="inbox-reader-resizer"
         label={t("邮件列表宽度")}
         value={widths.list}
         min={paneLimits.list.min}
@@ -2315,6 +2370,12 @@ export default function InboxPanel({
           />
         )}
       </aside>
+        </>
+      )}
+
+      <div className="inbox-settings-pane" hidden={!settingsOpen}>
+        {settingsContent}
+      </div>
       </div>
       </div>
     {accountMenu && (

@@ -437,8 +437,12 @@ describe("读信页的标签组胶囊", () => {
     expect(head).toBe(group?.parentElement);
     expect(head).toBe(actions?.parentElement);
     expect(Array.from(head?.children ?? [])).toEqual([subject, group, actions]);
-    expect(actions?.querySelector(".reader-translation-bar")).not.toBeNull();
-    expect(actions?.querySelector(".reader-translate-button")).not.toBeNull();
+    const controls = actions?.querySelector(".reader-translation-bar");
+    expect(controls).not.toBeNull();
+    expect(controls?.querySelector(".reader-translate-button")).not.toBeNull();
+    expect(
+      controls?.querySelector(".reader-ai-action-unit:last-child .reader-summary-button"),
+    ).not.toBeNull();
   });
 
   it("读信页显示各组胶囊，打分胶囊带颜色分档", async () => {

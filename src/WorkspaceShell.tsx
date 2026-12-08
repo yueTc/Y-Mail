@@ -1,24 +1,18 @@
 import type { ReactNode } from "react";
 
-export type WorkspaceMode = "inbox" | "contacts" | "settings";
+export type WorkspaceMode = "inbox" | "contacts";
 
 type WorkspaceShellProps = {
   mode: WorkspaceMode;
   inbox: ReactNode;
   contacts: ReactNode;
-  settings: ReactNode;
 };
 
 /**
- * 工作区外壳只负责保留三个页面的挂载状态。
- * 页面各自的标题栏、返回入口和账号入口都在页面内部，避免再出现最左导航栏。
+ * 工作区外壳只负责保留收件箱和通讯录的挂载状态。
+ * 设置不是独立页面，由收件箱内部替换右侧两栏显示。
  */
-export default function WorkspaceShell({
-  mode,
-  inbox,
-  contacts,
-  settings,
-}: WorkspaceShellProps) {
+export default function WorkspaceShell({ mode, inbox, contacts }: WorkspaceShellProps) {
   return (
     <div className="workspace">
       <div className="workspace-body">
@@ -27,9 +21,6 @@ export default function WorkspaceShell({
         </div>
         <div className="workspace-pane" hidden={mode !== "contacts"}>
           {contacts}
-        </div>
-        <div className="workspace-pane" hidden={mode !== "settings"}>
-          {settings}
         </div>
       </div>
     </div>

@@ -54,6 +54,13 @@ pub const CLASSIFICATION_UPDATED_EVENT: &str = "inbox:classification-updated";
 #[cfg(windows)]
 const DEFAULT_NOTIFICATION_NAME: &str = "Y-Mail";
 
+/// 通知图标随版本换文件名，避免 Windows 继续拿旧路径的图标缓存。
+#[cfg(windows)]
+const NOTIFICATION_ICON_FILE_NAME: &str = concat!("notification-icon-", env!("CARGO_PKG_VERSION"), "-2.png");
+/// 打包进程序的图标；运行时写到固定数据目录后再交给系统通知。
+#[cfg(windows)]
+const NOTIFICATION_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
+
 /// 随事件发给界面的一条新邮件摘要。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +107,20 @@ pub fn spawn(
     classify_enabled: Arc<AtomicBool>,
 ) {
     tauri::async_runtime::spawn(async move {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("YMAIL_NOTIFICATION_TEST").is_some() {
+            let test_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                show_system_notification(
+                    &test_app,
+                    "Y-Mail".to_string(),
+                    "通知图标检查：这是由 Y-Mail 自己发出的测试通知".to_string(),
+                    0,
+                );
+            });
+        }
+
         let mut seen: HashMap<i64, i64> = HashMap::new();
         let mut primed = false;
         let mut classify_retry_at: HashMap<i64, Instant> = HashMap::new();
@@ -514,6 +535,7 @@ fn show_verification_notification(app: &AppHandle, item: &NewMailEvent, finding:
     if finding.link.is_some() {
         toast = toast.add_button("打开验证链接", "open_link");
     }
+    toast = with_notification_icon(app, toast);
     show_windows_toast(app, toast, item.message_id, Some(finding));
 }
 
@@ -567,6 +589,60 @@ fn notification_display_name(product_name: Option<&str>) -> String {
     match product_name.map(str::trim) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => DEFAULT_NOTIFICATION_NAME.to_string(),
+    }
+}
+
+/// 把内置图标写到固定应用数据目录；通知中心稍后还会读取这个路径，不能放临时目录。
+#[cfg(windows)]
+fn ensure_notification_icon_in(dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("创建通知图标目录失败（{}）：{error}", dir.display()))?;
+    let path = dir.join(NOTIFICATION_ICON_FILE_NAME);
+    let needs_write = std::fs::read(&path)
+        .map(|bytes| bytes.as_slice() != NOTIFICATION_ICON_BYTES)
+        .unwrap_or(true);
+    if needs_write {
+        std::fs::write(&path, NOTIFICATION_ICON_BYTES)
+            .map_err(|error| format!("写通知图标失败（{}）：{error}", path.display()))?;
+    }
+    Ok(path)
+}
+
+/// 当前用户固定应用数据目录里的通知图标；启动和每次弹通知时都可安全重写。
+#[cfg(windows)]
+fn notification_icon_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("读不到应用数据目录，无法放置通知图标：{error}"))?;
+    ensure_notification_icon_in(&dir)
+}
+
+/// 通知库把图片路径直接拼进 `file:///`，所以这里先把 Windows 反斜杠转成 URI 分隔符。
+#[cfg(windows)]
+fn toast_image_uri_path(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().replace('\\', "/"))
+}
+
+/// 明确给 Toast 设置应用图标；系统默认图标只按应用编号兜底，常常是空白方格。
+#[cfg(windows)]
+fn with_notification_icon(
+    app: &AppHandle,
+    toast: tauri_winrt_notification::Toast,
+) -> tauri_winrt_notification::Toast {
+    match notification_icon_path(app) {
+        Ok(path) => {
+            let uri_path = toast_image_uri_path(&path);
+            toast.icon(
+                &uri_path,
+                tauri_winrt_notification::IconCrop::Square,
+                DEFAULT_NOTIFICATION_NAME,
+            )
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "通知图标准备失败，继续使用系统默认图标");
+            toast
+        }
     }
 }
 
@@ -653,6 +729,74 @@ fn shortcut_has_app_id(path: &Path, app_id: &str) -> bool {
         .is_some_and(|value| value.to_string_lossy() == app_id)
 }
 
+/// 从 Windows 外壳取得目标文件真正的命名编号。
+///
+/// 快捷方式的 LinkInfo 里虽然有可读路径，但 Windows 外壳会先读目标编号；只写路径
+/// 时，资源管理器把目标看成空，通知归属区域就只能画占位图标。这里用系统自带的
+/// Windows Script Host 先生成一条真实快捷方式，只取出其中的目标编号，再交给现有
+/// 写入器补上应用身份和通知图标。这样不手拼系统私有格式，也不会引入不安全代码。
+#[cfg(windows)]
+fn shortcut_target_id_list(target: &Path) -> Result<Vec<u8>, String> {
+    use std::os::windows::process::CommandExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default();
+    let base_name = format!("ymail-notification-{}-{unique}", std::process::id());
+    let temp_dir = std::env::temp_dir();
+    let shortcut_path = temp_dir.join(format!("{base_name}.lnk"));
+    let script_path = temp_dir.join(format!("{base_name}.vbs"));
+    let script = r#"
+Option Explicit
+Dim shell, shortcut
+Set shell = CreateObject("WScript.Shell")
+Set shortcut = shell.CreateShortcut(shell.ExpandEnvironmentStrings("%YMAIL_SHORTCUT_TEMP%"))
+shortcut.TargetPath = shell.ExpandEnvironmentStrings("%YMAIL_SHORTCUT_TARGET%")
+shortcut.WorkingDirectory = shell.ExpandEnvironmentStrings("%YMAIL_SHORTCUT_WORKING_DIR%")
+shortcut.Description = "Y-Mail"
+shortcut.Save
+"#;
+    std::fs::write(&script_path, script).map_err(|error| format!("写 Windows 快捷方式脚本失败：{error}"))?;
+    let working_dir = target.parent().unwrap_or(target);
+    let output = std::process::Command::new("cscript.exe")
+        .arg("//NoLogo")
+        .arg("//B")
+        .arg("//E:vbscript")
+        .arg(&script_path)
+        .env("YMAIL_SHORTCUT_TEMP", &shortcut_path)
+        .env("YMAIL_SHORTCUT_TARGET", target)
+        .env("YMAIL_SHORTCUT_WORKING_DIR", working_dir)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|error| format!("启动 Windows 快捷方式生成器失败：{error}"))?;
+    let _ = std::fs::remove_file(&script_path);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "Windows 快捷方式生成器失败（{}）：{} {}",
+            output.status,
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+
+    let bytes = std::fs::read(&shortcut_path)
+        .map_err(|error| format!("读不到 Windows 生成的临时快捷方式：{error}"))?;
+    let _ = std::fs::remove_file(&shortcut_path);
+    let link = rclip_shell_link::ShellLink::parse(&bytes)
+        .map_err(|error| format!("Windows 生成的临时快捷方式无法解析：{error}"))?;
+    let id_list = link
+        .target_id_list
+        .ok_or_else(|| "Windows 生成的临时快捷方式没有目标编号".to_string())?;
+    let bytes = id_list.as_bytes().to_vec();
+    if bytes.len() <= 2 || !bytes.ends_with(&[0, 0]) {
+        return Err("Windows 生成的临时快捷方式目标编号不完整".to_string());
+    }
+    Ok(bytes)
+}
 /// 检查快捷方式是否指向当前这份程序；新旧安装目录切换后要重写，避免点到旧程序。
 #[cfg(windows)]
 fn shortcut_targets(path: &Path, target: &Path) -> bool {
@@ -662,16 +806,39 @@ fn shortcut_targets(path: &Path, target: &Path) -> bool {
     let Ok(link) = rclip_shell_link::ShellLink::parse(&bytes) else {
         return false;
     };
-    link.link_info
-        .and_then(|info| info.local_base_path().ok().flatten())
-        .is_some_and(|value| {
-            value
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&target.to_string_lossy())
-        })
+    let has_shell_target = link
+        .target_id_list
+        .is_some_and(|id_list| id_list.id_list_size > 2 && id_list.as_bytes().ends_with(&[0, 0]));
+    has_shell_target
+        && link
+            .link_info
+            .and_then(|info| info.local_base_path().ok().flatten())
+            .is_some_and(|value| {
+                value
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&target.to_string_lossy())
+            })
 }
 
+/// 检查快捷方式是否直接使用程序本体的图标。
+#[cfg(windows)]
+fn shortcut_uses_target_icon(path: &Path, target: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(link) = rclip_shell_link::ShellLink::parse(&bytes) else {
+        return false;
+    };
+    link.string_data.icon_location.is_some_and(|value| {
+        value
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&target.to_string_lossy())
+    })
+}
 /// 生成一个带应用身份的开始菜单快捷方式，并先自检再落盘。
+///
+/// 快捷方式图标必须指向程序本体。把 PNG 写进快捷方式图标字段时，Windows 外壳
+/// 会把它当成无法解析的快捷方式图标，通知标题旁就退回默认方格。
 #[cfg(windows)]
 fn write_notification_shortcut(
     path: &Path,
@@ -679,14 +846,17 @@ fn write_notification_shortcut(
     app_id: &str,
     display_name: &str,
 ) -> Result<(), String> {
+    let target_id_list = shortcut_target_id_list(target)?;
     let target_text = target.to_string_lossy();
     let working_dir = target.parent().unwrap_or(target).to_string_lossy();
     let property_store = app_user_model_property_store(app_id);
     let bytes = rclip_shell_link::ShellLinkBuilder::new()
         .name(display_name)
+        .target_id_list(&target_id_list)
         .local_path(&target_text)
         .working_dir(&working_dir)
         .icon_location(&target_text)
+        .icon_index(0)
         .show_command(rclip_shell_link::ShowCommand::NORMAL)
         .extra_block(rclip_shell_link::extra::SIG_PROPERTY_STORE, &property_store)
         .build()
@@ -699,6 +869,12 @@ fn write_notification_shortcut(
         .is_some_and(|value| value.to_string_lossy() == app_id)
     {
         return Err("生成的通知快捷方式没有带上应用身份".to_string());
+    }
+    if !check
+        .target_id_list
+        .is_some_and(|id_list| id_list.id_list_size > 2 && id_list.as_bytes().ends_with(&[0, 0]))
+    {
+        return Err("生成的通知快捷方式没有带上系统目标编号".to_string());
     }
 
     if let Some(parent) = path.parent() {
@@ -734,7 +910,10 @@ fn ensure_notification_shortcut(app_id: &str, display_name: &str) -> Result<Path
     let path = notification_shortcut_path(display_name)?;
     let target = std::env::current_exe()
         .map_err(|error| format!("读不到当前程序路径，无法修复通知快捷方式：{error}"))?;
-    if shortcut_has_app_id(&path, app_id) && shortcut_targets(&path, &target) {
+    if shortcut_has_app_id(&path, app_id)
+        && shortcut_targets(&path, &target)
+        && shortcut_uses_target_icon(&path, &target)
+    {
         return Ok(path);
     }
     write_notification_shortcut(&path, &target, app_id, display_name)?;
@@ -755,13 +934,34 @@ pub fn register_notification_identity(app: &AppHandle) {
 
     let app_id = notification_app_id(app);
     let display_name = notification_display_name(app.config().product_name.as_deref());
+    let icon_path = match notification_icon_path(app) {
+        Ok(path) => Some(path),
+        Err(error) => {
+            tracing::warn!(error = %error, "通知图标准备失败，系统可能显示默认图标");
+            None
+        }
+    };
     let key_path = format!("Software\\Classes\\AppUserModelId\\{app_id}");
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     match hkcu.create_subkey(&key_path) {
-        Ok((key, _)) => match key.set_value("DisplayName", &display_name) {
-            Ok(()) => tracing::info!(app_id = %app_id, name = %display_name, "通知应用名已登记"),
-            Err(error) => tracing::warn!(error = %error, "写通知应用名失败"),
-        },
+        Ok((key, _)) => {
+            match key.set_value("DisplayName", &display_name) {
+                Ok(()) => {
+                    tracing::info!(app_id = %app_id, name = %display_name, "通知应用名已登记")
+                }
+                Err(error) => tracing::warn!(error = %error, "写通知应用名失败"),
+            }
+            if let Some(path) = &icon_path {
+                let icon_uri = path.to_string_lossy().to_string();
+                match key.set_value("IconUri", &icon_uri) {
+                    Ok(()) => tracing::info!(path = %path.display(), "通知应用图标已登记"),
+                    Err(error) => tracing::warn!(error = %error, "写通知应用图标失败"),
+                }
+                if let Err(error) = key.set_value("IconBackgroundColor", &"0") {
+                    tracing::warn!(error = %error, "写通知图标背景色失败");
+                }
+            }
+        }
         Err(error) => tracing::warn!(error = %error, "登记通知应用名失败"),
     }
 
@@ -781,13 +981,14 @@ pub fn register_notification_identity(_app: &AppHandle) {}
 ///
 /// 通知插件在「程序不在 target 调试目录下」时才会传编号；开发模式和绿色版都在
 /// target 目录里跑，插件就不传，Windows 便算到 PowerShell 头上。这里不走插件，
-/// 直接带编号，名字由 [`register_notification_identity`] 登记，图标由系统兜底。
+/// 直接带编号，名字和图标都由 [`register_notification_identity`] 登记。
 #[cfg(windows)]
 fn show_system_notification(app: &AppHandle, title: String, body: String, message_id: i64) {
     let app_id = notification_app_id(app);
     let toast = tauri_winrt_notification::Toast::new(&app_id)
         .title(&title)
         .text2(&body);
+    let toast = with_notification_icon(app, toast);
     show_windows_toast(app, toast, message_id, None);
 }
 
@@ -820,16 +1021,19 @@ mod tests {
     use super::{notification_display_name, DEFAULT_NOTIFICATION_NAME};
     use mail_core::NotifyNewMailWhen;
     use mail_core::VerificationFinding;
+    #[cfg(windows)]
+    use std::path::Path;
 
     #[cfg(windows)]
     #[test]
     fn 通知快捷方式带应用身份和程序路径() {
-        use std::path::Path;
-
         let dir = tempfile::tempdir().expect("临时目录");
         let shortcut = dir.path().join("Y-Mail.lnk");
-        let target = Path::new(r"C:\Program Files\Y-Mail\ymail.exe");
-        super::write_notification_shortcut(&shortcut, target, "com.ymail.desktop", "Y-Mail")
+        let target = dir.path().join("ymail.exe");
+        let icon = dir.path().join("notification-icon.png");
+        std::fs::write(&target, b"exe").expect("写程序占位");
+        std::fs::write(&icon, b"png").expect("写图标占位");
+        super::write_notification_shortcut(&shortcut, &target, "com.ymail.desktop", "Y-Mail")
             .expect("写通知快捷方式");
 
         let bytes = std::fs::read(&shortcut).expect("读通知快捷方式");
@@ -848,7 +1052,47 @@ mod tests {
             target.to_string_lossy()
         );
         assert!(super::shortcut_has_app_id(&shortcut, "com.ymail.desktop"));
-        assert!(super::shortcut_targets(&shortcut, target));
+        assert!(super::shortcut_targets(&shortcut, &target));
+        assert!(super::shortcut_uses_target_icon(&shortcut, &target));
+        assert!(link
+            .target_id_list
+            .is_some_and(|id_list| { id_list.id_list_size > 2 && id_list.as_bytes().ends_with(&[0, 0]) }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 通知图片路径转换成合法的_uri_分隔符() {
+        let path = super::toast_image_uri_path(Path::new(
+            r"C:\Users\l3195\AppData\Roaming\Y-Mail\notification-icon.png",
+        ));
+        assert_eq!(
+            path.to_string_lossy(),
+            "C:/Users/l3195/AppData/Roaming/Y-Mail/notification-icon.png"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 通知图标写入固定文件并能自动修复() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let icon = super::ensure_notification_icon_in(dir.path()).expect("写通知图标");
+        assert_eq!(
+            std::fs::read(&icon).expect("读通知图标"),
+            super::NOTIFICATION_ICON_BYTES
+        );
+        assert!(icon
+            .file_name()
+            .expect("图标文件名")
+            .to_string_lossy()
+            .contains(env!("CARGO_PKG_VERSION")));
+
+        std::fs::write(&icon, b"broken").expect("故意破坏图标");
+        let repaired = super::ensure_notification_icon_in(dir.path()).expect("修复通知图标");
+        assert_eq!(repaired, icon);
+        assert_eq!(
+            std::fs::read(&repaired).expect("读修复后的图标"),
+            super::NOTIFICATION_ICON_BYTES
+        );
     }
 
     #[cfg(windows)]

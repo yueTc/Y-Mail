@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api, describeError, type AppSettings, type Contact, type GitHubLoginView } from "./api";
+import {
+  consumeAccountSetupPromptPending,
+  markAccountSetupPromptPending,
+  rememberAppVersion,
+  shouldPromptForAppVersion,
+  type AccountSetupPromptMode,
+} from "./accountSetupPrompt";
 import ContactsWorkspace from "./ContactsWorkspace";
 import FirstRunWizard from "./FirstRunWizard";
 import InboxPanel, { type InboxComposeSeed } from "./InboxPanel";
@@ -14,17 +21,19 @@ const UPDATE_CHECK_FIRST_DELAY_MS = 30_000;
 
 /**
  * 顶层只做几件事：
- * 1. 记住当前是收件箱、通讯录还是设置；
+ * 1. 记住当前是收件箱还是通讯录，以及设置有没有替换收件箱右栏；
  * 2. 记住代理列表改过几次，通知账号面板重拉「指定代理」可选项；
  * 3. 把通讯录点「写邮件」的结果转成收件箱的一次写信请求；
  * 4. 第一次启动时弹「邮件数据放哪」向导；
- * 5. 按设置定时自动检测更新，查到新版本时在设置页左栏点小红点；
- * 6. 把几块内容交给工作区外壳，切换时三边状态都保留。
+ * 5. 按设置定时自动检测更新，查到新版本时在设置左栏点小红点；
+ * 6. 把收件箱和通讯录交给工作区外壳，切换时两边状态都保留。
  */
 export default function App() {
   // 订阅界面语言：换语言时这里重渲染，整棵界面跟着换文案，不用重启。
   const [language] = useLanguage();
   const [mode, setMode] = useState<WorkspaceMode>("inbox");
+  // 设置替换收件箱右侧两栏显示，收件箱左侧邮箱栏保持不动。
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [proxiesVersion, setProxiesVersion] = useState(0);
   // 设置同步导入账号后递增，让收件箱和设置里的账号列表立即重读。
   const [accountsVersion, setAccountsVersion] = useState(0);
@@ -32,13 +41,17 @@ export default function App() {
   // 每点一次账号都重新打开同步分类，包括已经停留在设置页时。
   const [syncOpenRequest, setSyncOpenRequest] = useState(0);
   const openSyncSettings = useCallback(() => {
-    setMode("settings");
+    setMode("inbox");
+    setSettingsOpen(true);
     setSyncOpenRequest((value) => value + 1);
   }, []);
   // 通讯录发起的写信请求；收件箱消费掉就清空，免得再次切回又弹一次。
   const [composeSeed, setComposeSeed] = useState<InboxComposeSeed>();
   // 首次启动向导要用的设置；null 表示不显示向导。
   const [firstRunSettings, setFirstRunSettings] = useState<AppSettings | null>(null);
+  // 新安装只在缺账号时弹；应用版本变化后强制弹一次添加邮箱。
+  const [autoOpenAccountSetupMode, setAutoOpenAccountSetupMode] =
+    useState<AccountSetupPromptMode | null>(null);
   // 自动检测更新：默认关、间隔 24 小时；真实值启动时从设置文件读。
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(false);
   const [updateCheckIntervalHours, setUpdateCheckIntervalHours] = useState(24);
@@ -53,7 +66,30 @@ export default function App() {
       .getAppSettings()
       .then((settings) => {
         if (cancelled) return;
-        if (settings.firstRun) setFirstRunSettings(settings);
+        if (settings.firstRun) {
+          markAccountSetupPromptPending();
+          setFirstRunSettings(settings);
+          void api
+            .appVersion()
+            .then((version) => rememberAppVersion(version))
+            .catch(() => {
+              // 读不到版本不影响首次启动；下次启动仍会按新安装流程处理。
+            });
+        } else {
+          if (consumeAccountSetupPromptPending()) {
+            setAutoOpenAccountSetupMode("missing-account");
+          }
+          void api
+            .appVersion()
+            .then((version) => {
+              if (!cancelled && shouldPromptForAppVersion(version)) {
+                setAutoOpenAccountSetupMode("always");
+              }
+            })
+            .catch(() => {
+              // 版本读不到就跳过升级提醒，不影响正常启动。
+            });
+        }
         setAutoCheckUpdate(settings.autoCheckUpdate);
         setUpdateCheckIntervalHours(settings.updateCheckIntervalHours);
       })
@@ -120,6 +156,7 @@ export default function App() {
 
   const handleComposeToContact = useCallback((contact: Contact) => {
     setComposeSeed({ to: [{ name: contact.name, address: contact.email }] });
+    setSettingsOpen(false);
     setMode("inbox");
   }, []);
 
@@ -127,9 +164,44 @@ export default function App() {
   const handleSettingsImported = useCallback(() => {
     setAccountsVersion((value) => value + 1);
   }, []);
-  const handleBackToInbox = useCallback(() => setMode("inbox"), []);
-  const handleOpenContacts = useCallback(() => setMode("contacts"), []);
-  const handleOpenSettings = useCallback(() => setMode("settings"), []);
+  const handleBackToInbox = useCallback(() => {
+    setSettingsOpen(false);
+    setMode("inbox");
+  }, []);
+  const handleOpenContacts = useCallback(() => {
+    setSettingsOpen(false);
+    setMode("contacts");
+  }, []);
+  const handleOpenSettings = useCallback(() => {
+    setMode("inbox");
+    setSettingsOpen(true);
+  }, []);
+  const handleFirstRunDone = useCallback(() => {
+    setFirstRunSettings(null);
+    consumeAccountSetupPromptPending();
+    setAutoOpenAccountSetupMode("missing-account");
+  }, []);
+  const handleAutoOpenAccountSetupHandled = useCallback(() => {
+    setAutoOpenAccountSetupMode(null);
+  }, []);
+
+  const settingsWorkspace = (
+    <SettingsWorkspace
+      embedded
+      onBackToInbox={handleBackToInbox}
+      active={settingsOpen && mode === "inbox"}
+      proxiesVersion={proxiesVersion}
+      syncOpenRequest={syncOpenRequest}
+      onGitHubProfileChanged={setGitHubProfile}
+      accountsVersion={accountsVersion}
+      onSettingsImported={handleSettingsImported}
+      onProxiesChanged={() => setProxiesVersion((value) => value + 1)}
+      hasUpdateNotice={availableUpdateVersion !== null}
+      onAboutOpened={markUpdateNotified}
+      onUpdateFound={registerAvailableVersion}
+      onUpdateSettingsChanged={handleUpdateSettingsChanged}
+    />
+  );
 
   return (
     <>
@@ -142,9 +214,14 @@ export default function App() {
             onNotificationOpen={handleBackToInbox}
             githubProfile={githubProfile}
             accountsVersion={accountsVersion}
+            autoOpenAccountSetupMode={autoOpenAccountSetupMode}
+            onAutoOpenAccountSetupHandled={handleAutoOpenAccountSetupHandled}
             onOpenContacts={handleOpenContacts}
             onOpenSettings={handleOpenSettings}
             onOpenSyncSettings={openSyncSettings}
+            onCloseSettings={handleBackToInbox}
+            settingsOpen={settingsOpen}
+            settingsContent={settingsWorkspace}
           />
         }
         contacts={
@@ -153,25 +230,9 @@ export default function App() {
             onBackToInbox={handleBackToInbox}
           />
         }
-        settings={
-          <SettingsWorkspace
-            onBackToInbox={handleBackToInbox}
-            active={mode === "settings"}
-            proxiesVersion={proxiesVersion}
-            syncOpenRequest={syncOpenRequest}
-            onGitHubProfileChanged={setGitHubProfile}
-            accountsVersion={accountsVersion}
-            onSettingsImported={handleSettingsImported}
-            onProxiesChanged={() => setProxiesVersion((value) => value + 1)}
-            hasUpdateNotice={availableUpdateVersion !== null}
-            onAboutOpened={markUpdateNotified}
-            onUpdateFound={registerAvailableVersion}
-            onUpdateSettingsChanged={handleUpdateSettingsChanged}
-          />
-        }
       />
       {firstRunSettings !== null && (
-        <FirstRunWizard settings={firstRunSettings} onDone={() => setFirstRunSettings(null)} />
+        <FirstRunWizard settings={firstRunSettings} onDone={handleFirstRunDone} />
       )}
     </>
   );

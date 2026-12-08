@@ -12,6 +12,10 @@ type AppTitleBarProps = {
   center?: ReactNode;
   /** 中间区域宽度；传入列表栏宽度后，搜索框会与下方栏位保持同一条竖线。 */
   centerWidth?: number;
+  /** 中间区域覆盖在标题栏上方，以整个工作区为范围居中。 */
+  centerOverlay?: boolean;
+  /** 覆盖层的左边界，通常传邮箱栏宽度。 */
+  centerInsetStart?: number;
   /** 最小化按钮前方的操作按钮。 */
   actions?: ReactNode;
   /** 左侧区域宽度；收件箱传入邮箱栏当前宽度，保证品牌和栏位对齐。 */
@@ -104,6 +108,8 @@ export default function AppTitleBar({
   leading,
   center,
   centerWidth,
+  centerOverlay = false,
+  centerInsetStart,
   actions,
   leadingWidth,
   className = "",
@@ -130,9 +136,12 @@ export default function AppTitleBar({
       </div>
       {center !== undefined && (
         <div
-          className="app-titlebar-center"
+          className={centerOverlay ? "app-titlebar-center is-overlay" : "app-titlebar-center"}
           data-tauri-drag-region
-          style={centerWidth === undefined ? undefined : { width: centerWidth }}
+          style={{
+            width: centerWidth,
+            left: centerOverlay ? centerInsetStart : undefined,
+          }}
         >
           {center}
         </div>

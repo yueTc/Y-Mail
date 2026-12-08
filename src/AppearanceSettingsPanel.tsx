@@ -10,6 +10,15 @@ import {
   type AccentPresetId,
 } from "./accentColor";
 import { t, useLanguage, type Language } from "./i18n";
+import {
+  MATERIAL_OPACITY_MAX,
+  MATERIAL_OPACITY_MIN,
+  MATERIAL_STYLE_OPTIONS,
+  useMaterialChromeBackground,
+  useMaterialOpacity,
+  useMaterialStyle,
+  type MaterialStyle,
+} from "./materialStyle";
 import { useReaderTheme, type ReaderTheme } from "./readerTheme";
 import {
   UI_FONT_FAMILIES,
@@ -22,6 +31,10 @@ import {
 
 export default function AppearanceSettingsPanel() {
   const [theme, setTheme] = useReaderTheme();
+  const [material, setMaterial] = useMaterialStyle();
+  const [materialOpacity, setMaterialOpacity] = useMaterialOpacity();
+  const [materialChromeBackground, setMaterialChromeBackground] =
+    useMaterialChromeBackground();
   const [language, setLanguage] = useLanguage();
   const [accent, setAccent] = useAccentColor();
   const { zoom, font, fontFamily, setZoom, setFont, setFontFamily } = useUiScale();
@@ -32,6 +45,76 @@ export default function AppearanceSettingsPanel() {
         <h2>{t("主题")}</h2>
       </div>
 
+      <fieldset className="appearance-fieldset appearance-material-fieldset">
+        <legend>{t("界面材质")}</legend>
+        <div className="material-options" role="group" aria-label={t("界面材质")}>
+          {MATERIAL_STYLE_OPTIONS.map((option) => {
+            const selected = material === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                className={selected ? "material-option is-selected" : "material-option"}
+                aria-label={t(option.label)}
+                aria-pressed={selected}
+                onClick={() => setMaterial(option.id as MaterialStyle)}
+              >
+                <span
+                  className={`material-swatch material-swatch-${option.id}`}
+                  aria-hidden="true"
+                >
+                  <span className="material-swatch-pane material-swatch-pane-a" />
+                  <span className="material-swatch-pane material-swatch-pane-b" />
+                  <span className="material-swatch-pane material-swatch-pane-c" />
+                </span>
+                <span className="material-option-copy">
+                  <span className="material-option-title">{t(option.label)}</span>
+                  <span className="material-option-description">{t(option.description)}</span>
+                </span>
+                <span className="material-option-check" aria-hidden="true">
+                  <svg viewBox="0 0 20 20">
+                    <path d="m5 10.5 3 3 7-7" />
+                  </svg>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </fieldset>
+      {material !== "solid" && (
+        <>
+          <label className="appearance-opacity-setting">
+            <span className="appearance-opacity-heading">
+              <span>{t("透明度")}</span>
+              <output className="appearance-opacity-value">{`${materialOpacity}%`}</output>
+            </span>
+            <input
+              type="range"
+              min={MATERIAL_OPACITY_MIN}
+              max={MATERIAL_OPACITY_MAX}
+              step={1}
+              value={materialOpacity}
+              aria-label={t("透明度")}
+              onChange={(event) => setMaterialOpacity(Number(event.target.value))}
+            />
+          </label>
+          <label className="switch-row appearance-chrome-background-setting">
+            <span className="switch-row-text">
+              <span className="switch-row-title">{t("第一栏和标题栏底色")}</span>
+              <span className="switch-row-sub">
+                {t("关闭后只保留透明和模糊，不额外铺颜色")}
+              </span>
+            </span>
+            <input
+              className="switch-input"
+              type="checkbox"
+              checked={materialChromeBackground}
+              aria-label={t("第一栏和标题栏底色")}
+              onChange={(event) => setMaterialChromeBackground(event.target.checked)}
+            />
+          </label>
+        </>
+      )}
       <fieldset className="appearance-fieldset">
         <span>{t("主色调")}</span>
         <div className="appearance-swatches">

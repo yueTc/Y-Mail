@@ -545,6 +545,7 @@ describe("邮箱右键编辑", () => {
     fireEvent.click(within(menu).getByRole("menuitem", { name: "编辑" }));
 
     const dialog = await screen.findByRole("dialog", { name: "编辑邮箱" });
+    expect(dialog.style.background).toBe("var(--panel-solid, #ffffff)");
     expect(within(dialog).getAllByDisplayValue("a@example.com").length).toBeGreaterThan(0);
     expect(api.listAccounts).toHaveBeenCalled();
   });
@@ -1508,5 +1509,56 @@ describe("收件箱右键按组修改", () => {
     expect(await screen.findByRole("dialog", { name: "搜索命令" })).toBeTruthy();
     expect(screen.getByText("from:发件人")).toBeTruthy();
     expect(vi.mocked(api.searchMessages)).not.toHaveBeenCalled();
+  });
+});
+
+describe("账号自动弹窗", () => {
+  it("初次安装没有账号时自动打开添加邮箱弹窗", async () => {
+    vi.mocked(api.inboxSummary).mockResolvedValue({
+      accounts: [],
+      totalUnread: 0,
+      totalMessages: 0,
+    });
+    const handled = vi.fn();
+
+    render(
+      <InboxPanel
+        autoOpenAccountSetupMode="missing-account"
+        onAutoOpenAccountSetupHandled={handled}
+      />,
+    );
+
+    expect(await screen.findByRole("dialog", { name: "添加邮箱" })).toBeTruthy();
+    await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+  });
+
+  it("初次安装已有账号时只消费请求，不再弹窗", async () => {
+    const handled = vi.fn();
+
+    render(
+      <InboxPanel
+        autoOpenAccountSetupMode="missing-account"
+        onAutoOpenAccountSetupHandled={handled}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /测试账号/ });
+    await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "添加邮箱" })).toBeNull();
+  });
+
+  it("应用更新后即使已有账号也弹一次添加邮箱", async () => {
+    const handled = vi.fn();
+
+    render(
+      <InboxPanel
+        autoOpenAccountSetupMode="always"
+        onAutoOpenAccountSetupHandled={handled}
+      />,
+    );
+
+    expect(await screen.findByRole("dialog", { name: "添加邮箱" })).toBeTruthy();
+    await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("button", { name: /测试账号/ })).toBeTruthy();
   });
 });

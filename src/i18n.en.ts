@@ -1050,4 +1050,17 @@ export const EN: Record<string, string> = {
   "正在摘要这封邮件": "Summarizing this message",
   "正在润色正文": "Polishing the draft",
   "正在起草正文": "Drafting the message",
+  "界面材质": "Interface material",
+  "实色": "Solid",
+  "清晰、稳妥，性能最好": "Clear and stable, with the best performance",
+  "云母": "Mica",
+  "细纹底图，像 Windows 11": "Subtle texture inspired by Windows 11",
+  "亚克力": "Acrylic",
+  "半透明，颜色更活": "Translucent with livelier color",
+  "磨砂玻璃": "Frosted glass",
+  "强模糊，玻璃层次更明显": "Strong blur with more visible glass depth",
+  "透明度": "Transparency",
+  "第一栏和标题栏底色": "First column and title bar background",
+  "关闭后只保留透明和模糊，不额外铺颜色":
+    "When off, keep only transparency and blur without adding color",
 };

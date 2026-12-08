@@ -115,13 +115,12 @@ async function waitForLoaded() {
   await screen.findByText("阿里");
 }
 
-function renderShell(mode: "inbox" | "contacts" | "settings") {
+function renderShell(mode: "inbox" | "contacts") {
   return render(
     <WorkspaceShell
       mode={mode}
       inbox={<div>收件箱占位</div>}
       contacts={<div>通讯录占位</div>}
-      settings={<div>设置占位</div>}
     />,
   );
 }
@@ -453,14 +452,13 @@ describe("通讯录页", () => {
   });
 });
 
-describe("三栏页面外壳", () => {
-  it("当前页面可见，另外两页保持挂载但不显示", () => {
+describe("页面外壳", () => {
+  it("当前页面可见，另一页保持挂载但不显示", () => {
     renderShell("contacts");
 
     expect(screen.getByText("通讯录占位")).toBeTruthy();
     expect(screen.getByText("收件箱占位").closest("[hidden]")).toBeTruthy();
-    expect(screen.getByText("设置占位").closest("[hidden]")).toBeTruthy();
-    expect(document.querySelectorAll(".workspace-pane")).toHaveLength(3);
+    expect(document.querySelectorAll(".workspace-pane")).toHaveLength(2);
   });
 
   it("通讯录标题栏能返回收件箱", async () => {

@@ -12,6 +12,8 @@ type PaneResizerProps = {
   /** 鼠标松手或键盘调整完成后调用，用于把宽度落盘。 */
   onCommit: () => void;
   onReset: () => void;
+  /** 可选的额外样式名，用于区分不同栏位的拖动条。 */
+  className?: string;
 };
 
 /** 方向键每次调整的像素。 */
@@ -32,6 +34,7 @@ export default function PaneResizer({
   onChange,
   onCommit,
   onReset,
+  className,
 }: PaneResizerProps) {
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ startX: number; startValue: number } | null>(null);
@@ -89,7 +92,7 @@ export default function PaneResizer({
 
   return (
     <div
-      className="pane-resizer"
+      className={className ? `pane-resizer ${className}` : "pane-resizer"}
       data-dragging={dragging ? "" : undefined}
       role="separator"
       tabIndex={0}

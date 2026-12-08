@@ -23,6 +23,19 @@ type StorageState =
   | { kind: "ready"; settings: AppSettings }
   | { kind: "error"; message: string };
 
+/** 左侧分类图标；和分类编号分开，便于后续调整图标。 */
+type SettingsIconName =
+  | "general"
+  | "appearance"
+  | "accounts"
+  | "sync"
+  | "proxy"
+  | "ai"
+  | "mcp"
+  | "storage"
+  | "contacts"
+  | "about";
+
 /** 左侧分类编号；顺序见 SETTINGS_CATEGORIES。 */
 type SettingsCategoryId =
   | "general"
@@ -37,18 +50,109 @@ type SettingsCategoryId =
   | "about";
 
 /** 左侧分类，数组顺序即界面顺序；文案进 `t()` 取词条。 */
-const SETTINGS_CATEGORIES: { id: SettingsCategoryId; label: string }[] = [
-  { id: "general", label: "通用" },
-  { id: "appearance", label: "外观" },
-  { id: "accounts", label: "账户" },
-  { id: "settingsSync", label: "同步" },
-  { id: "proxy", label: "代理" },
-  { id: "ai", label: "AI功能" },
-  { id: "mcp", label: "MCP" },
-  { id: "storage", label: "存储" },
-  { id: "contacts", label: "通讯录" },
-  { id: "about", label: "关于" },
+const SETTINGS_CATEGORIES: {
+  id: SettingsCategoryId;
+  label: string;
+  icon: SettingsIconName;
+}[] = [
+  { id: "general", label: "通用", icon: "general" },
+  { id: "appearance", label: "外观", icon: "appearance" },
+  { id: "accounts", label: "账户", icon: "accounts" },
+  { id: "settingsSync", label: "同步", icon: "sync" },
+  { id: "proxy", label: "代理", icon: "proxy" },
+  { id: "ai", label: "AI功能", icon: "ai" },
+  { id: "mcp", label: "MCP", icon: "mcp" },
+  { id: "storage", label: "存储", icon: "storage" },
+  { id: "contacts", label: "通讯录", icon: "contacts" },
+  { id: "about", label: "关于", icon: "about" },
 ];
+
+/** 分类图标沿用邮箱侧栏的线性图标风格，让嵌入后的设置看起来是同一套界面。 */
+function SettingsNavIcon({ icon }: { icon: SettingsIconName }) {
+  const iconProps = {
+    className: "settings-nav-icon",
+    viewBox: "0 0 24 24",
+    "aria-hidden": "true",
+    focusable: "false",
+  } as const;
+
+  switch (icon) {
+    case "general":
+      return (
+        <svg {...iconProps}>
+          <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
+          <circle cx="16" cy="7" r="2" />
+          <circle cx="8" cy="17" r="2" />
+        </svg>
+      );
+    case "appearance":
+      return (
+        <svg {...iconProps}>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+        </svg>
+      );
+    case "accounts":
+      return (
+        <svg {...iconProps}>
+          <circle cx="12" cy="8" r="4" />
+          <path d="M4 21c.7-4 3.4-6 8-6s7.3 2 8 6" />
+        </svg>
+      );
+    case "sync":
+      return (
+        <svg {...iconProps}>
+          <path d="M20 7h-6V1" />
+          <path d="M19 7a8 8 0 1 0 1 7" />
+          <path d="M4 17h6v6" />
+          <path d="M5 17a8 8 0 0 0 13.2 2.1" />
+        </svg>
+      );
+    case "proxy":
+      return (
+        <svg {...iconProps}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M3 12h18M12 3c2.4 2.4 3.6 5.4 3.6 9s-1.2 6.6-3.6 9c-2.4-2.4-3.6-5.4-3.6-9S9.6 5.4 12 3Z" />
+        </svg>
+      );
+    case "ai":
+      return (
+        <svg {...iconProps}>
+          <path d="m12 3 1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3Z" />
+          <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" />
+        </svg>
+      );
+    case "mcp":
+      return (
+        <svg {...iconProps}>
+          <path d="M8 12h8M6 9V7a3 3 0 0 1 6 0v2M18 15v2a3 3 0 0 1-6 0v-2" />
+          <path d="M4 9h4v6H4zM16 9h4v6h-4z" />
+        </svg>
+      );
+    case "storage":
+      return (
+        <svg {...iconProps}>
+          <ellipse cx="12" cy="6" rx="7" ry="3" />
+          <path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6" />
+        </svg>
+      );
+    case "contacts":
+      return (
+        <svg {...iconProps}>
+          <path d="M5 4h14v16H5zM8 4v16" />
+          <circle cx="14" cy="9" r="2" />
+          <path d="M11.5 15c.4-1.5 1.3-2.2 2.5-2.2s2.1.7 2.5 2.2" />
+        </svg>
+      );
+    case "about":
+      return (
+        <svg {...iconProps}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 10v6M12 7h.01" />
+        </svg>
+      );
+  }
+}
 
 /** 分类栏宽度记忆：默认 200，范围 160–320。 */
 const SETTINGS_NAV_STORAGE_KEY = "ymail.settings-nav-width.v1";
@@ -96,6 +200,8 @@ function formatStorageSize(bytes: number | null): string {
 type SettingsWorkspaceProps = {
   /** 顶部返回入口；直接渲染设置页的测试可以不传。 */
   onBackToInbox?: () => void;
+  /** 嵌在收件箱右侧时不再画自己的应用标题栏。 */
+  embedded?: boolean;
   /** 当前是否正在显示设置页；隐藏时不刷新读信名单，重新进入时再读。 */
   active?: boolean;
   proxiesVersion: number;
@@ -124,6 +230,7 @@ type SettingsWorkspaceProps = {
  */
 export default function SettingsWorkspace({
   onBackToInbox,
+  embedded = false,
   active = true,
   proxiesVersion,
   syncOpenRequest = 0,
@@ -178,7 +285,8 @@ export default function SettingsWorkspace({
   // 左栏宽度：拖动时只改内存，松手或键盘调整后落盘。
   const [navWidth, setNavWidth] = useState<number>(() => readStoredNavWidth());
   const navWidthRef = useRef(navWidth);
-  const [windowWidth, setWindowWidth] = useState<number>(() =>
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [availableWidth, setAvailableWidth] = useState<number>(() =>
     typeof window === "undefined" ? 1440 : window.innerWidth,
   );
 
@@ -224,18 +332,31 @@ export default function SettingsWorkspace({
     };
   }, []);
 
-  // 窗口变窄时优先保住右边内容宽度，左栏自动收窄到最小。
+  // 按设置区域自己的宽度收窄左栏；嵌入收件箱后不能只按整个窗口算。
   useEffect(() => {
-    const onResize = () => setWindowWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const updateWidth = () => {
+      const measured = workspaceRef.current?.getBoundingClientRect().width ?? 0;
+      setAvailableWidth(measured > 0 ? measured : window.innerWidth);
+    };
+    updateWidth();
+    window.addEventListener("resize", updateWidth);
+    const observer =
+      typeof ResizeObserver === "undefined" || workspaceRef.current === null
+        ? undefined
+        : new ResizeObserver(updateWidth);
+    if (workspaceRef.current) observer?.observe(workspaceRef.current);
+    return () => {
+      window.removeEventListener("resize", updateWidth);
+      observer?.disconnect();
+    };
   }, []);
 
+  const settingsPaddingX = embedded ? 24 : SETTINGS_PADDING_X;
   const navMax = Math.max(
     SETTINGS_NAV_MIN,
     Math.min(
       SETTINGS_NAV_MAX,
-      windowWidth - SETTINGS_PADDING_X - RESIZER_WIDTH - SETTINGS_CONTENT_MIN,
+      availableWidth - settingsPaddingX - RESIZER_WIDTH - SETTINGS_CONTENT_MIN,
     ),
   );
   const effectiveNavWidth = Math.min(navMax, clampNavWidth(navWidth));
@@ -538,9 +659,11 @@ export default function SettingsWorkspace({
   };
 
   return (
-    <div className="settings-page">
-      <AppTitleBar leading={<BackToInboxButton onClick={() => onBackToInbox?.()} />} />
-      <div className="settings-workspace">
+    <div className={embedded ? "settings-page settings-page-embedded" : "settings-page"}>
+      {!embedded && (
+        <AppTitleBar leading={<BackToInboxButton onClick={() => onBackToInbox?.()} />} />
+      )}
+      <div className="settings-workspace" ref={workspaceRef}>
         <div
           className="settings-columns"
         style={{
@@ -559,7 +682,8 @@ export default function SettingsWorkspace({
                     aria-current={active ? "true" : undefined}
                     onClick={() => selectCategory(category.id)}
                   >
-                    {t(category.label)}
+                    <SettingsNavIcon icon={category.icon} />
+                    <span className="settings-nav-label">{t(category.label)}</span>
                     {category.id === "about" && hasUpdateNotice && (
                       <span className="settings-nav-badge">
                         <span className="visually-hidden">{t("有新版本")}</span>

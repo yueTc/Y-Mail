@@ -1,0 +1,429 @@
+/* 界面材质：实色 / 云母 / 亚克力 / 磨砂玻璃。
+ * 透明材质不额外铺彩色渐变，统一透出桌面，再由系统窗口效果和面板模糊形成层次。 */
+
+:root {
+  --material-opacity: 65%;
+  --material-panel-color: #f4f7fb;
+  --material-backdrop-filter: none;
+  --material-border-highlight: transparent;
+}
+
+/* 云母、亚克力、磨砂玻璃共用同一套底色和透明度。
+ * 各材质的区别只留在模糊强度和饱和度上，避免第一栏一块一个色。 */
+:root[data-material]:not([data-material="solid"]) {
+  background-color: transparent;
+  --surface: color-mix(in srgb, var(--material-panel-color) var(--material-opacity), transparent);
+  --panel-bg: color-mix(in srgb, var(--material-panel-color) var(--material-opacity), transparent);
+  --field-bg: color-mix(in srgb, var(--material-panel-color) var(--material-opacity), transparent);
+  --inbox-highlight-bg: color-mix(in srgb, var(--material-panel-color) var(--material-opacity), transparent);
+}
+
+/* 关闭底色时，第一栏和标题栏只保留透明与模糊。 */
+:root[data-material]:not([data-material="solid"])[data-material-chrome-background="off"] {
+  --inbox-highlight-bg: transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-material]:not([data-material="solid"]) {
+    --material-panel-color: #20262e;
+  }
+}
+
+:root[data-theme="dark"][data-material]:not([data-material="solid"]) {
+  --material-panel-color: #20262e;
+}
+
+:root[data-material]:not([data-material="solid"]) body {
+  background-color: transparent;
+}
+
+body,
+.inbox-shell {
+  background-attachment: fixed;
+}
+
+/* 非实色材质给主要分栏加一层玻璃模糊；正文 iframe 本身保持不透明。 */
+:root[data-material]:not([data-material="solid"]) :is(
+  .app-titlebar,
+  .inbox-layout,
+  .inbox-main,
+  .inbox-reader,
+  .inbox-settings-pane,
+  .settings-page-embedded,
+  .settings-nav,
+  .contacts-groups,
+  .contacts-list-pane,
+  .contacts-detail
+) {
+  -webkit-backdrop-filter: var(--material-backdrop-filter);
+  backdrop-filter: var(--material-backdrop-filter);
+  box-shadow: inset 0 1px 0 var(--material-border-highlight);
+}
+
+/* 第二栏、第三栏始终用不透明内容底色：透明材质只影响标题栏和第一栏。 */
+:root[data-material]:not([data-material="solid"]) :is(
+  .inbox-main,
+  .inbox-reader,
+  .inbox-settings-pane,
+  .settings-page-embedded,
+  .settings-nav,
+  .contacts-list-pane,
+  .contacts-detail
+) {
+  background: var(--panel-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 第一栏透明后由整块布局负责底色和模糊，避免标题栏与第一栏各叠一层。 */
+:root[data-material]:not([data-material="solid"]) .inbox-layout {
+  box-shadow: none;
+}
+
+/* 弹窗是临时操作区，任何材质下都铺实色，不能透出桌面或下面的邮件。 */
+:root[data-material]:not([data-material="solid"]) :is(.modal, .ai-modal) {
+  background: var(--panel-solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* ===== 浅色材质 ===== */
+
+:root[data-material="solid"] {
+  --app-background: var(--bg);
+}
+
+:root[data-material="mica"] {
+  --app-background: transparent;
+  --panel-solid: #f4f6fa;
+  --line: rgba(87, 102, 124, 0.22);
+  --border: var(--line);
+  --reader-frame-bg: #ffffff;
+  --material-backdrop-filter: blur(24px) saturate(1.08);
+  --material-border-highlight: rgba(255, 255, 255, 0.52);
+}
+
+:root[data-material="acrylic"] {
+  --app-background: transparent;
+  --panel-solid: #f4f6fa;
+  --line: rgba(80, 96, 121, 0.19);
+  --border: var(--line);
+  --reader-frame-bg: #ffffff;
+  --material-backdrop-filter: blur(32px) saturate(1.45);
+  --material-border-highlight: rgba(255, 255, 255, 0.64);
+}
+
+:root[data-material="glass"] {
+  --app-background: transparent;
+  --panel-solid: #f4f6fa;
+  --line: rgba(81, 96, 119, 0.21);
+  --border: var(--line);
+  --reader-frame-bg: #ffffff;
+  --material-backdrop-filter: blur(40px) saturate(1.36);
+  --material-border-highlight: rgba(255, 255, 255, 0.72);
+}
+
+/* ===== 深色材质：分两套，跟系统或手动深色保持一致 ===== */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"])[data-material="mica"] {
+    --app-background: transparent;
+  --panel-solid: #20262e;
+    --line: rgba(177, 188, 204, 0.22);
+    --border: var(--line);
+    --material-backdrop-filter: blur(24px) saturate(1.08);
+    --material-border-highlight: rgba(255, 255, 255, 0.055);
+  }
+
+  :root:not([data-theme="light"])[data-material="acrylic"] {
+    --app-background: transparent;
+  --panel-solid: #20262e;
+    --line: rgba(180, 193, 216, 0.19);
+    --border: var(--line);
+    --material-backdrop-filter: blur(32px) saturate(1.42);
+    --material-border-highlight: rgba(255, 255, 255, 0.07);
+  }
+
+  :root:not([data-theme="light"])[data-material="glass"] {
+    --app-background: transparent;
+  --panel-solid: #20262e;
+    --line: rgba(226, 235, 249, 0.17);
+    --border: var(--line);
+    --material-backdrop-filter: blur(40px) saturate(1.34);
+    --material-border-highlight: rgba(255, 255, 255, 0.09);
+  }
+}
+
+:root[data-theme="dark"][data-material="mica"] {
+  --app-background: transparent;
+  --panel-solid: #20262e;
+  --line: rgba(177, 188, 204, 0.22);
+  --border: var(--line);
+  --material-backdrop-filter: blur(24px) saturate(1.08);
+  --material-border-highlight: rgba(255, 255, 255, 0.055);
+}
+
+:root[data-theme="dark"][data-material="acrylic"] {
+  --app-background: transparent;
+  --panel-solid: #20262e;
+  --line: rgba(180, 193, 216, 0.19);
+  --border: var(--line);
+  --material-backdrop-filter: blur(32px) saturate(1.42);
+  --material-border-highlight: rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme="dark"][data-material="glass"] {
+  --app-background: transparent;
+  --panel-solid: #20262e;
+  --line: rgba(226, 235, 249, 0.17);
+  --border: var(--line);
+  --material-backdrop-filter: blur(40px) saturate(1.34);
+  --material-border-highlight: rgba(255, 255, 255, 0.09);
+}
+
+/* ===== 外观页的材质选择卡片 ===== */
+
+/* 第一栏和标题栏底色开关：和透明度滑条放在一起，只在透明材质下出现。 */
+.appearance-chrome-background-setting {
+  margin: 8px 0 14px;
+}
+
+.appearance-material-fieldset {
+  margin-bottom: 14px;
+  max-width: none;
+}
+
+.appearance-material-fieldset > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.material-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.material-option {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 72px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--field-bg) 62%, transparent);
+  color: inherit;
+  text-align: left;
+  transition:
+    border-color 140ms ease,
+    background 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms ease;
+}
+
+.material-option:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--field-bg));
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--text) 10%, transparent);
+  transform: translateY(-1px);
+}
+
+.material-option:focus-visible {
+  outline: 2px solid var(--state-focus-ring);
+  outline-offset: 2px;
+}
+
+.material-option.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 72%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--field-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.material-swatch {
+  position: relative;
+  display: block;
+  width: 78px;
+  height: 48px;
+  overflow: hidden;
+  border: 1px solid rgba(92, 108, 132, 0.23);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+}
+
+.material-swatch-pane {
+  position: absolute;
+  display: block;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.54);
+  box-shadow: 0 1px 4px rgba(29, 40, 57, 0.08);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
+  backdrop-filter: blur(10px) saturate(1.25);
+}
+
+.material-swatch-pane-a {
+  inset-block: 0;
+  left: 0;
+  width: 22%;
+  border-width: 0 1px 0 0;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.material-swatch-pane-b {
+  top: 7px;
+  right: 7px;
+  left: 30%;
+  height: 10px;
+}
+
+.material-swatch-pane-c {
+  right: 7px;
+  bottom: 7px;
+  left: 30%;
+  height: 19px;
+}
+
+.material-swatch-solid {
+  background: linear-gradient(135deg, #eef1f5, #f9fafb);
+}
+
+.material-swatch-solid .material-swatch-pane {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: #ffffff;
+  border-color: rgba(97, 109, 126, 0.18);
+}
+
+.material-swatch-mica {
+  background:
+    radial-gradient(circle at 20% 0%, rgba(92, 139, 214, 0.24), transparent 48%),
+    linear-gradient(135deg, #e4e9ef, #f6f8fa);
+}
+
+.material-swatch-acrylic {
+  background:
+    radial-gradient(circle at 8% 8%, rgba(75, 141, 241, 0.5), transparent 42%),
+    radial-gradient(circle at 92% 16%, rgba(235, 126, 190, 0.47), transparent 38%),
+    radial-gradient(circle at 74% 100%, rgba(74, 202, 211, 0.46), transparent 48%),
+    #eef3fb;
+}
+
+.material-swatch-acrylic .material-swatch-pane {
+  background: rgba(255, 255, 255, 0.43);
+  -webkit-backdrop-filter: blur(15px) saturate(1.55);
+  backdrop-filter: blur(15px) saturate(1.55);
+}
+
+.material-swatch-glass {
+  background:
+    radial-gradient(ellipse at 5% 0%, rgba(255, 158, 201, 0.62), transparent 49%),
+    radial-gradient(ellipse at 100% 0%, rgba(104, 190, 255, 0.65), transparent 47%),
+    radial-gradient(ellipse at 50% 110%, rgba(94, 229, 190, 0.48), transparent 56%),
+    #eef5fb;
+}
+
+.material-swatch-glass .material-swatch-pane {
+  background: rgba(255, 255, 255, 0.34);
+  border-color: rgba(255, 255, 255, 0.58);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+
+.material-option-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.material-option-title {
+  font-size: 0.9rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.material-option-description {
+  color: var(--text-muted);
+  font-size: var(--font-tiny);
+  line-height: 1.4;
+}
+
+.material-option-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--accent-fg);
+  opacity: 0;
+  transform: scale(0.82);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.material-option-check svg {
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.material-option.is-selected .material-option-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Windows 的「减少透明度」设置优先保证可读性。 */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-material]:not([data-material="solid"]) {
+    --app-background: var(--bg) !important;
+    --material-backdrop-filter: none !important;
+  }
+
+  :root[data-material]:not([data-material="solid"]) :is(
+    .app-titlebar,
+    .inbox-sidebar,
+    .inbox-main,
+    .inbox-reader,
+    .inbox-settings-pane,
+    .settings-page-embedded,
+    .settings-nav,
+    .contacts-groups,
+    .contacts-list-pane,
+    .contacts-detail
+  ) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .material-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .material-option,
+  .material-option-check {
+    transition: none;
+  }
+
+  .material-option:hover:not(:disabled) {
+    transform: none;
+  }
+}

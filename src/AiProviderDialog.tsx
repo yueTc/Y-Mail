@@ -164,7 +164,7 @@ const DIALOG_STYLE: CSSProperties = {
   maxHeight: "90vh",
   display: "flex",
   flexDirection: "column",
-  background: "var(--surface, #ffffff)",
+  background: "var(--panel-solid, #ffffff)",
   color: "inherit",
   borderRadius: 12,
   boxShadow: "0 24px 60px rgba(15, 23, 42, 0.35)",

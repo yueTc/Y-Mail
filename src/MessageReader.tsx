@@ -1199,44 +1199,86 @@ export default function MessageReader({
                 <option value="inline">{t("行内翻译")}</option>
                 <option value="direct">{t("直接翻译")}</option>
               </select>
-              <button
-                type="button"
-                className={translation ? "reader-translate-button active" : "reader-translate-button"}
-                aria-label={
-                  translation
-                    ? t("切回原文")
-                    : aiEnabled
-                      ? t("翻译")
-                      : t("翻译（需启用）")
-                }
-                aria-busy={translationBusy}
-                aria-pressed={translation !== undefined}
-                disabled={!aiEnabled || translationBusy}
-                onClick={() => {
-                  if (translation) {
-                    setTranslation(undefined);
-                    return;
+              <span className="reader-ai-action-unit">
+                <button
+                  type="button"
+                  className={translation ? "reader-translate-button active" : "reader-translate-button"}
+                  aria-label={
+                    translation
+                      ? t("切回原文")
+                      : aiEnabled
+                        ? t("翻译")
+                        : t("翻译（需启用）")
                   }
-                  void requestTranslation();
-                }}
-                title={
-                  translation
-                    ? t("切回原文")
-                    : aiEnabled
-                      ? t("翻译这封邮件")
-                      : t("需先在设置里启用 AI 站点")
-                }
-              >
-                <svg
-                  className="reader-translate-icon"
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                  focusable="false"
+                  aria-busy={translationBusy}
+                  aria-pressed={translation !== undefined}
+                  disabled={!aiEnabled || translationBusy}
+                  onClick={() => {
+                    if (translation) {
+                      setTranslation(undefined);
+                      return;
+                    }
+                    void requestTranslation();
+                  }}
+                  title={
+                    translation
+                      ? t("切回原文")
+                      : aiEnabled
+                        ? t("翻译这封邮件")
+                        : t("需先在设置里启用 AI 站点")
+                  }
                 >
-                  <path d="M4 5h9M8.5 5v2.2c0 3.4-1.7 6.2-4.7 8.3M5.6 10c1.6 2 3.8 3.4 6.1 4.2M13.4 19.8l3.2-8.7h2l3.2 8.7M14.7 17h5.8" />
-                </svg>
-              </button>
-              {translationBusy && <InlineSpinner label={t("正在翻译这封邮件")} />}
+                  <svg
+                    className="reader-translate-icon"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path d="M4 5h9M8.5 5v2.2c0 3.4-1.7 6.2-4.7 8.3M5.6 10c1.6 2 3.8 3.4 6.1 4.2M13.4 19.8l3.2-8.7h2l3.2 8.7M14.7 17h5.8" />
+                  </svg>
+                </button>
+                {translationBusy && <InlineSpinner label={t("正在翻译这封邮件")} />}
+              </span>
+              <span className="reader-ai-action-unit">
+                <button
+                  type="button"
+                  className={summaryText ? "reader-summary-button active" : "reader-summary-button"}
+                  aria-label={
+                    summaryText
+                      ? t("收起摘要")
+                      : aiEnabled
+                        ? t("摘要")
+                        : t("摘要（需启用）")
+                  }
+                  aria-busy={summaryBusy}
+                  aria-pressed={summaryText !== ""}
+                  disabled={!aiEnabled || summaryBusy}
+                  onClick={() => {
+                    if (summaryText) {
+                      setSummaryText("");
+                      return;
+                    }
+                    void requestSummary();
+                  }}
+                  title={
+                    summaryText
+                      ? t("收起摘要")
+                      : aiEnabled
+                        ? t("摘要这封邮件")
+                        : t("需先在设置里启用 AI 站点")
+                  }
+                >
+                  <svg
+                    className="reader-summary-icon"
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path d="M6 3h9l4 4v14H6zM15 3v5h5M9 12h6M9 16h4" />
+                  </svg>
+                </button>
+                {summaryBusy && <InlineSpinner label={t("正在摘要这封邮件")} />}
+              </span>
             </div>
           </div>
         </div>
@@ -1283,18 +1325,7 @@ export default function MessageReader({
             )}
           </div>
         )}
-        <div className="reader-ai-tools">
-          <button
-            type="button"
-            aria-busy={summaryBusy}
-            disabled={!aiEnabled || summaryBusy}
-            onClick={() => void requestSummary()}
-            title={aiEnabled ? t("摘要这封邮件") : t("需先在设置里启用 AI 站点")}
-          >
-            {aiEnabled ? t("摘要") : t("摘要（需启用）")}
-          </button>
-          {summaryBusy && <InlineSpinner label={t("正在摘要这封邮件")} />}
-        </div>
+
         {!aiEnabled && (
           <p className="hint reader-ai-disabled">
             {t("AI 和翻译默认关闭，需到「账号与代理」设置里添加并启用站点。")}</p>

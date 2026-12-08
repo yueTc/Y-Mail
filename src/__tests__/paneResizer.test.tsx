@@ -35,6 +35,12 @@ function setup(overrides: Partial<ComponentProps<typeof PaneResizer>> = {}) {
 }
 
 describe("拖动条", () => {
+  it("可以带上栏位样式名，方便单独处理某条分栏线", () => {
+    const { separator } = setup({ className: "inbox-reader-resizer" });
+    expect(separator.classList.contains("pane-resizer")).toBe(true);
+    expect(separator.classList.contains("inbox-reader-resizer")).toBe(true);
+  });
+
   it("带可读名称、方向与数值范围，并可聚焦", () => {
     const { separator } = setup();
     expect(separator.getAttribute("aria-orientation")).toBe("vertical");
