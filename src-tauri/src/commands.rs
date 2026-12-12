@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use mail_core::{
     ai_provider_supports, decode_encoded_words, AccountInboxSummary, AiAuthorizationPreview, AiFunction,
     AiModelMapEntry, AiProviderInput, AiProviderKind, AiProviderView, AiTextOutcome, AiThinkingLevel,
-    AiTranslation, ClassifyPreview, ConnectionReport, ContactDraft, ContactExportKind, ContactImportEntry,
-    ContactImportMode, ContactScope, EngineError, InboxFolder, InboxMessage, InboxQuery, InboxThread,
-    LabelGroup, LabelGroupKind, MailEngine, MailLabel, MessageGroupResult, NewOutbox, OutboxKind, SearchHit,
-    SearchQuery, SnippetSegment, StoredAiAudit, StoredAttachment, StoredContact, StoredOutbox,
-    StoredSignature,
+    AiTranslation, AttachmentFilter, ClassifyPreview, ConnectionReport, ContactDraft, ContactExportKind,
+    ContactImportEntry, ContactImportMode, ContactScope, EngineError, InboxFolder, InboxMessage, InboxQuery,
+    InboxThread, LabelGroup, LabelGroupKind, MailEngine, MailLabel, MessageGroupResult, NewOutbox,
+    OutboxKind, ReadFilter, SearchHit, SearchQuery, SearchScope, SnippetSegment, StoredAiAudit,
+    StoredAttachment, StoredContact, StoredOutbox, StoredSignature,
 };
 use mail_domain::account::{
     Account, AccountDraft, AccountId, AccountProxyMode, AuthType, OAuthProvider, Security, ServerConfig,
@@ -2334,6 +2334,75 @@ const SEARCH_DEFAULT_LIMIT: i64 = 50;
 /// 搜索每页条数上限。
 const SEARCH_MAX_LIMIT: i64 = 200;
 
+/// 关键词搜索范围（前端传入）。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchScopeDto {
+    /// 主题、发件人和正文都搜。
+    #[default]
+    All,
+    /// 只搜主题和发件人。
+    Mail,
+    /// 只搜正文。
+    Content,
+}
+
+impl From<SearchScopeDto> for SearchScope {
+    fn from(value: SearchScopeDto) -> Self {
+        match value {
+            SearchScopeDto::All => SearchScope::All,
+            SearchScopeDto::Mail => SearchScope::Mail,
+            SearchScopeDto::Content => SearchScope::Content,
+        }
+    }
+}
+
+/// 读没读的筛选（前端传入）。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadFilterDto {
+    /// 不限。
+    #[default]
+    Any,
+    /// 只看未读。
+    Unread,
+    /// 只看已读。
+    Read,
+}
+
+impl From<ReadFilterDto> for ReadFilter {
+    fn from(value: ReadFilterDto) -> Self {
+        match value {
+            ReadFilterDto::Any => ReadFilter::Any,
+            ReadFilterDto::Unread => ReadFilter::Unread,
+            ReadFilterDto::Read => ReadFilter::Read,
+        }
+    }
+}
+
+/// 附件情况的筛选（前端传入）。
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentFilterDto {
+    /// 不限。
+    #[default]
+    Any,
+    /// 只看有附件。
+    With,
+    /// 只看没有附件。
+    Without,
+}
+
+impl From<AttachmentFilterDto> for AttachmentFilter {
+    fn from(value: AttachmentFilterDto) -> Self {
+        match value {
+            AttachmentFilterDto::Any => AttachmentFilter::Any,
+            AttachmentFilterDto::With => AttachmentFilter::With,
+            AttachmentFilterDto::Without => AttachmentFilter::Without,
+        }
+    }
+}
+
 /// 搜索条件（前端传入）。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -2348,12 +2417,29 @@ pub struct SearchQueryDto {
     pub limit: Option<i64>,
     /// 是否联网补历史；false 只查本地库。
     pub deep: bool,
+    /// 关键词搜索范围；省略时搜全部字段。
+    pub scope: SearchScopeDto,
+    /// 读没读的筛选。
+    pub read_state: ReadFilterDto,
+    /// 附件情况的筛选。
+    pub attachment_state: AttachmentFilterDto,
+    /// 是否只看标了红旗的邮件。
+    pub flagged_only: bool,
+    /// 只看这个时间（含）之后的邮件，ISO 时间串；省略表示不限。
+    pub date_from: Option<String>,
 }
 
 impl SearchQueryDto {
     /// 转成引擎查询；顺带把条数与偏移量夹在合法范围。
     fn to_query(&self) -> Result<SearchQuery, CommandError> {
-        if self.raw.trim().is_empty() {
+        let read_state: ReadFilter = self.read_state.into();
+        let attachment_state: AttachmentFilter = self.attachment_state.into();
+        if self.raw.trim().is_empty()
+            && read_state == ReadFilter::Any
+            && attachment_state == AttachmentFilter::Any
+            && !self.flagged_only
+            && self.date_from.is_none()
+        {
             return Err(CommandError::input("搜索关键词不能为空"));
         }
         if self.offset < 0 {
@@ -2366,12 +2452,14 @@ impl SearchQueryDto {
         if limit > SEARCH_MAX_LIMIT {
             return Err(CommandError::input(format!("每页最多 {SEARCH_MAX_LIMIT} 条")));
         }
-        Ok(SearchQuery::new(
-            self.raw.trim(),
-            self.account_id,
-            self.offset,
-            limit,
-        ))
+        Ok(
+            SearchQuery::new(self.raw.trim(), self.account_id, self.offset, limit)
+                .with_scope(self.scope.into())
+                .with_read_state(read_state)
+                .with_attachment_state(attachment_state)
+                .with_flagged_only(self.flagged_only)
+                .with_date_from(self.date_from.clone()),
+        )
     }
 }
 

@@ -44,7 +44,9 @@ pub use proxies::StoredProxy;
 pub use reading::{
     AttachmentState, BodyState, MessageLocation, NewAttachment, StoredAttachment, StoredMessageBody,
 };
-pub use search::{SearchHit, SearchPage, SearchQuery, SnippetSegment};
+pub use search::{
+    AttachmentFilter, ReadFilter, SearchHit, SearchPage, SearchQuery, SearchScope, SnippetSegment,
+};
 pub use settings_import::{
     AccountImport, AiModelMapImport, AiProviderImport, GlobalProxyImport, NotifyNewMailWhen, ProxyImport,
     SettingsImportPlan, SettingsImportValues, SignatureImport, SETTING_BLOCK_REMOTE_IMAGES,

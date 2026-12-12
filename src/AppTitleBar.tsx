@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
 import appIcon from "../src-tauri/icons/128x128.png";
@@ -114,6 +115,21 @@ export default function AppTitleBar({
   leadingWidth,
   className = "",
 }: AppTitleBarProps) {
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  // 右侧操作按钮（通讯录、窗口按钮等）会占住标题栏右边一段。搜索框铺在
+  // 覆盖层里居中时，必须先把这段宽度让出来，否则会压到「通讯录」上。
+  const [actionsWidth, setActionsWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = actionsRef.current;
+    if (element === null) return;
+    const updateWidth = () => setActionsWidth(element.getBoundingClientRect().width);
+    updateWidth();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updateWidth);
+    observer?.observe(element);
+    return () => observer?.disconnect();
+  }, []);
+
   const toggleMaximize = (event: ReactMouseEvent<HTMLElement>) => {
     if (!isTauri()) return;
     if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea")) {
@@ -141,13 +157,14 @@ export default function AppTitleBar({
           style={{
             width: centerWidth,
             left: centerOverlay ? centerInsetStart : undefined,
+            right: centerOverlay && actionsWidth > 0 ? actionsWidth + 8 : undefined,
           }}
         >
           {center}
         </div>
       )}
       <div className="app-titlebar-drag" data-tauri-drag-region aria-hidden="true" />
-      <div className="app-titlebar-actions" onMouseDown={windowAction}>
+      <div ref={actionsRef} className="app-titlebar-actions" onMouseDown={windowAction}>
         {actions}
         <WindowControls />
       </div>

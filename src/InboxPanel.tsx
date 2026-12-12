@@ -16,6 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { createPortal } from "react-dom";
 
 import {
   api,
@@ -33,6 +34,7 @@ import {
   type InboxThread,
   type LabelGroup,
   type SearchHit,
+  type SearchScope,
   type SnippetSegment,
   type SyncStatus,
 } from "./api";
@@ -48,8 +50,10 @@ import AccountDialog from "./AccountDialog";
 import PaneResizer from "./PaneResizer";
 import {
   COMPOSE_MIN_WIDTH,
+  DEFAULT_PANE_WIDTHS,
   READER_MIN_WIDTH,
   RESIZER_WIDTH,
+  SIDEBAR_LIMITS,
   isSidebarCompact,
   usePaneWidths,
 } from "./usePaneWidths";
@@ -58,9 +62,132 @@ import { t } from "./i18n";
 /** 每页条数；外壳上限是 500。 */
 const PAGE_SIZE = 200;
 
-/** 搜索框的简短提示；完整命令仍可输入 --help 查看。 */
-export const SEARCH_PLACEHOLDER = "输入 --help 查看搜索语法";
+/** 搜索框的简短提示。 */
+export const SEARCH_PLACEHOLDER = "搜索邮件";
 
+/** 输入或删除文字后稍等片刻再查，避免每按一个键都打一次本地库。 */
+const SEARCH_DEBOUNCE_MS = 300;
+
+/** 一次搜索实际提交的条件；翻页时沿用这一份，不混入输入框里尚未提交的新内容。 */
+type ReadFilter = "any" | "unread" | "read";
+type AttachmentFilter = "any" | "with" | "without";
+type DateRange = "any" | "7d" | "30d" | "1y";
+
+type SearchCriteria = {
+  raw: string;
+  scope: SearchScope;
+  readState: ReadFilter;
+  attachmentState: AttachmentFilter;
+  flaggedOnly: boolean;
+  dateRange: DateRange;
+};
+
+const DEFAULT_SEARCH_CRITERIA: SearchCriteria = {
+  raw: "",
+  scope: "mail",
+  readState: "any",
+  attachmentState: "any",
+  flaggedOnly: false,
+  dateRange: "any",
+};
+
+const SEARCH_SCOPES: ReadonlyArray<{ value: SearchScope; label: string }> = [
+  { value: "mail", label: "邮件" },
+  { value: "content", label: "邮件内容" },
+];
+
+/** 时间范围换算成天数；用于算“最近 N 天”的起点。 */
+const DATE_RANGE_DAYS: Record<Exclude<DateRange, "any">, number> = {
+  "7d": 7,
+  "30d": 30,
+  "1y": 365,
+};
+
+/** 把时间范围换成 ISO 时间起点；不限期返回 undefined。 */
+function dateFromForRange(range: DateRange): string | undefined {
+  if (range === "any") return undefined;
+  const days = DATE_RANGE_DAYS[range];
+  return new Date(Date.now() - days * 86_400_000)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, "Z");
+}
+
+/** 有文字或至少选了一个筛选条件才算一次有效搜索。 */
+function hasSearchCriteria(criteria: SearchCriteria): boolean {
+  return (
+    criteria.raw !== "" ||
+    criteria.readState !== "any" ||
+    criteria.attachmentState !== "any" ||
+    criteria.flaggedOnly ||
+    criteria.dateRange !== "any"
+  );
+}
+
+/**
+ * 搜索浮层里的下拉框：点开弹出带勾选的菜单，选中项前面打勾，样式对齐系统文件类型菜单。
+ */
+function SearchSelect({
+  ariaLabel,
+  caption,
+  value,
+  options,
+  open,
+  onToggle,
+  onSelect,
+}: {
+  ariaLabel: string;
+  caption?: string;
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  open: boolean;
+  onToggle: () => void;
+  onSelect: (value: string) => void;
+}) {
+  const current = options.find((option) => option.value === value);
+  return (
+    <div className="search-select" data-search-select>
+      <button
+        type="button"
+        className={open ? "search-select-button is-open" : "search-select-button"}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        {caption ? <span className="search-select-caption">{caption}</span> : null}
+        <span className="search-select-value">{current ? current.label : ""}</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="m7 9 5 5 5-5" />
+        </svg>
+      </button>
+      {open ? (
+        <div className="search-select-menu" role="menu" aria-label={ariaLabel}>
+          {options.map((option) => {
+            const selected = option.value === value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                className={selected ? "search-select-option is-selected" : "search-select-option"}
+                aria-pressed={selected}
+                onClick={() => onSelect(option.value)}
+              >
+                <span className="search-select-check" aria-hidden="true">
+                  {selected ? (
+                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                      <path d="m5 12 5 5 9-11" />
+                    </svg>
+                  ) : null}
+                </span>
+                <span className="search-select-option-label">{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /** 列表里的一行：线程、平铺邮件、展开出来的子邮件，或一条搜索命中。 */
 export type InboxRow =
@@ -582,7 +709,7 @@ type InboxPanelProps = {
   githubProfile?: GitHubLoginView | null;
   /** 设置同步导入账号后由外层递增，触发邮箱栏和邮件列表重读。 */
   accountsVersion?: number;
-  /** 自动打开添加邮箱：初次安装只在缺账号时弹，版本更新后强制弹一次。 */
+  /** 自动打开添加邮箱：仅在初次安装缺账号时弹一次。 */
   autoOpenAccountSetupMode?: AccountSetupPromptMode | null;
   /** 自动添加邮箱请求已处理，通知外层清掉，避免重复触发。 */
   onAutoOpenAccountSetupHandled?: () => void;
@@ -659,16 +786,34 @@ export default function InboxPanel({
   // 搜索相关状态：输入值、已提交的查询、命中结果与深拉提示。
   const [searchInput, setSearchInput] = useState("");
   const [searchRaw, setSearchRaw] = useState("");
+  const [searchActive, setSearchActive] = useState(false);
+  const [searchScope, setSearchScope] = useState<SearchScope>("mail");
+  const [searchReadState, setSearchReadState] = useState<ReadFilter>("any");
+  const [searchAttachmentState, setSearchAttachmentState] = useState<AttachmentFilter>("any");
+  const [searchFlaggedOnly, setSearchFlaggedOnly] = useState(false);
+  const [searchDateRange, setSearchDateRange] = useState<DateRange>("any");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searchTotal, setSearchTotal] = useState(0);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string>();
   const [searchNote, setSearchNote] = useState("");
+  // 输入框空白时显示搜索范围和筛选浮层；一有文字就收起。
+  const [searchOptionsOpen, setSearchOptionsOpen] = useState(false);
+  // 浮层里当前展开的下拉框：状态、附件、时间、红旗各是一个带勾选菜单的下拉框。
+  const [openSelect, setOpenSelect] = useState<
+    "read" | "attachment" | "date" | "flagged" | null
+  >(null);
+  const [searchOptionsPosition, setSearchOptionsPosition] = useState<{
+    top: number;
+    left: number;
+    width: number;
+  }>();
   // 清空后忽略尚未返回的旧搜索，避免结果重新出现。
   const searchRequest = useRef(0);
   const searchInFlight = useRef(false);
-  // 搜索命令说明弹窗；输入 --help 后打开，不发起搜索请求。
-  const [searchHelpOpen, setSearchHelpOpen] = useState(false);
+  const searchDebounceRef = useRef<number | undefined>(undefined);
+  const hitsRef = useRef<SearchHit[]>([]);
+  const submittedSearch = useRef<SearchCriteria>(DEFAULT_SEARCH_CRITERIA);
 
   // 写信窗格的打开请求；为空表示当前在收件箱。
   const [composeRequest, setComposeRequest] = useState<ComposeRequest>();
@@ -731,6 +876,8 @@ export default function InboxPanel({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchBoxRef = useRef<HTMLInputElement>(null);
+  const searchFieldRef = useRef<HTMLDivElement>(null);
+  const searchOptionsRef = useRef<HTMLDivElement>(null);
   // 通讯录点了「写邮件」：开写信窗格并预填收件人，然后让外壳清掉这次请求。
   useEffect(() => {
     if (!composeSeed || consumedComposeSeed.current === composeSeed) return;
@@ -738,6 +885,77 @@ export default function InboxPanel({
     setComposeRequest({ kind: "new", to: composeSeed.to });
     onComposeSeedConsumed?.();
   }, [composeSeed, onComposeSeedConsumed]);
+
+  /** 把搜索选项浮层贴到搜索框下方，避免被标题栏和收件箱的裁切挡住。 */
+  const updateSearchOptionsPosition = useCallback(() => {
+    const rect = searchFieldRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(rect.width, Math.max(1, window.innerWidth - 24));
+    const left = Math.min(
+      Math.max(rect.left, 12),
+      Math.max(12, window.innerWidth - width - 12),
+    );
+    setSearchOptionsPosition({ top: rect.bottom + 6, left, width });
+  }, []);
+
+  const openSearchOptions = useCallback(() => {
+    updateSearchOptionsPosition();
+    setSearchOptionsOpen(true);
+  }, [updateSearchOptionsPosition]);
+
+  // 浮层由搜索框内的按钮展开；点外面、按 Esc 或开始输入都会收起。
+  useEffect(() => {
+    if (!searchOptionsOpen) return;
+    updateSearchOptionsPosition();
+    const onResize = () => updateSearchOptionsPosition();
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (searchFieldRef.current?.contains(target) || searchOptionsRef.current?.contains(target)) {
+        return;
+      }
+      setSearchOptionsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (openSelect !== null) {
+        setOpenSelect(null);
+        return;
+      }
+      setSearchOptionsOpen(false);
+      searchBoxRef.current?.focus();
+    };
+    window.addEventListener("resize", onResize);
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [searchOptionsOpen, openSelect, updateSearchOptionsPosition]);
+
+  // 浮层里展开的某个下拉框：点别处或浮层整体收起时关掉。
+  useEffect(() => {
+    if (openSelect === null) return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-search-select]")) return;
+      setOpenSelect(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [openSelect]);
+
+  // 浮层一旦收起，里面的下拉框也一起收起。
+  useEffect(() => {
+    if (!searchOptionsOpen) setOpenSelect(null);
+  }, [searchOptionsOpen]);
+
+  useEffect(() => {
+    if (settingsOpen) setSearchOptionsOpen(false);
+  }, [settingsOpen]);
 
   // 三栏宽度：邮箱栏与邮件列表可拖动，邮件内容栏永远保底 360 像素。
   // 写信工作区最小 480 像素，普通阅读区最小 360 像素。
@@ -749,6 +967,18 @@ export default function InboxPanel({
     reset: resetPaneWidths,
     persist: persistPaneWidths,
   } = usePaneWidths(composeRequest ? COMPOSE_MIN_WIDTH : READER_MIN_WIDTH);
+
+  // 点「收起/展开」时才开过渡，拖动分栏和窗口缩放都不走动画，免得发飘。
+  const [paneAnimating, setPaneAnimating] = useState(false);
+  const paneAnimTimer = useRef<number | undefined>(undefined);
+  const paneAnimRaf = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (paneAnimTimer.current !== undefined) window.clearTimeout(paneAnimTimer.current);
+      if (paneAnimRaf.current !== undefined) window.cancelAnimationFrame(paneAnimRaf.current);
+    },
+    [],
+  );
 
   // 顶部统一区的入口只在没选具体账号 / 文件夹时生效。
   const inUnified = selectedAccount === undefined && selectedFolder === undefined;
@@ -936,7 +1166,7 @@ export default function InboxPanel({
     void refreshSidebar();
   }, [accountsVersion, refreshSidebar]);
 
-  // 初次安装只在缺账号时弹；应用升级后即使已有账号也强制弹一次。
+  // 初次安装缺账号时弹一次；升级不再自动弹。
   useEffect(() => {
     if (autoOpenAccountSetupMode === null) {
       autoOpenAccountSetupHandled.current = false;
@@ -1258,17 +1488,26 @@ export default function InboxPanel({
   const runSearch = useCallback(
     async (options?: { deep?: boolean; append?: boolean; raw?: string }) => {
       if (options?.append && searchInFlight.current) return;
+      const append = options?.append === true;
       const raw = (options?.raw ?? searchInput).trim();
-      if (raw.toLowerCase() === "--help") {
-        setSearchHelpOpen(true);
-        setSearchError(undefined);
-        return;
-      }
       const request = ++searchRequest.current;
-      if (raw === "") {
+      const criteria: SearchCriteria = append
+        ? submittedSearch.current
+        : {
+            raw,
+            scope: searchScope,
+            readState: searchReadState,
+            attachmentState: searchAttachmentState,
+            flaggedOnly: searchFlaggedOnly,
+            dateRange: searchDateRange,
+          };
+      if (!hasSearchCriteria(criteria)) {
         searchInFlight.current = false;
         setSearching(false);
+        setSearchActive(false);
         setSearchRaw("");
+        submittedSearch.current = DEFAULT_SEARCH_CRITERIA;
+        hitsRef.current = [];
         setHits([]);
         setSearchTotal(0);
         setSearchNote("");
@@ -1276,22 +1515,35 @@ export default function InboxPanel({
         return;
       }
       const deep = options?.deep === true;
-      const append = options?.append === true;
-      const offset = append ? hits.length : 0;
+      const offset = append ? hitsRef.current.length : 0;
       searchInFlight.current = true;
       setSearching(true);
       setSearchError(undefined);
       try {
+        const dateFrom = dateFromForRange(criteria.dateRange);
         const page = await api.searchMessages({
-          raw,
+          raw: criteria.raw,
           ...(selectedAccount === undefined ? {} : { accountId: selectedAccount }),
           ...(offset > 0 ? { offset } : {}),
           limit: PAGE_SIZE,
           deep,
+          ...(criteria.scope === "all" ? {} : { scope: criteria.scope }),
+          ...(criteria.readState !== "any" ? { readState: criteria.readState } : {}),
+          ...(criteria.attachmentState !== "any"
+            ? { attachmentState: criteria.attachmentState }
+            : {}),
+          ...(criteria.flaggedOnly ? { flaggedOnly: true } : {}),
+          ...(dateFrom === undefined ? {} : { dateFrom }),
         });
         if (request !== searchRequest.current) return;
-        setSearchRaw(raw);
-        setHits((old) => (append ? [...old, ...page.items] : page.items));
+        submittedSearch.current = criteria;
+        setSearchActive(true);
+        setSearchRaw(criteria.raw);
+        setHits((old) => {
+          const next = append ? [...old, ...page.items] : page.items;
+          hitsRef.current = next;
+          return next;
+        });
         setSearchTotal(page.total);
         setSearchNote(
           page.deepSynced
@@ -1309,49 +1561,59 @@ export default function InboxPanel({
         }
       }
     },
-    [searchInput, selectedAccount, hits.length],
+    [
+      searchInput,
+      selectedAccount,
+      searchScope,
+      searchReadState,
+      searchAttachmentState,
+      searchFlaggedOnly,
+      searchDateRange,
+    ],
   );
+
+  /** 输入、删文字或改范围筛选后自动查一次；回车只负责立即执行。 */
+  useEffect(() => {
+    searchRequest.current += 1;
+    searchInFlight.current = false;
+    setSearching(false);
+    if (searchDebounceRef.current !== undefined) {
+      window.clearTimeout(searchDebounceRef.current);
+    }
+    const timer = window.setTimeout(() => {
+      searchDebounceRef.current = undefined;
+      void runSearch({ raw: searchInput });
+    }, SEARCH_DEBOUNCE_MS);
+    searchDebounceRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (searchDebounceRef.current === timer) searchDebounceRef.current = undefined;
+    };
+  }, [runSearch, searchInput]);
 
   /** 搜索结果滚到列表底部附近时，继续加载未显示的结果。 */
   const loadMoreSearch = useCallback(() => {
-    if (searchRaw === "" || searching || hits.length >= searchTotal) return;
+    if (!searchActive || searching || hits.length >= searchTotal) return;
     const element = scrollRef.current;
     if (!element) return;
     const distanceToBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
     if (distanceToBottom > 240) return;
-    void runSearch({ append: true, raw: searchRaw });
-  }, [searchRaw, searching, hits.length, searchTotal, runSearch]);
+    void runSearch({ append: true });
+  }, [searchActive, searching, hits.length, searchTotal, runSearch]);
 
-  /** Ctrl + K（macOS 为 Cmd + K）把焦点送到搜索框。 */
+  /** Ctrl + F（macOS 为 Cmd + F）把焦点送到搜索框；空白时同时展开搜索选项。 */
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
         event.preventDefault();
         searchBoxRef.current?.focus();
+        if (searchInput.length === 0) openSearchOptions();
+        else setSearchOptionsOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  /** 关闭搜索命令说明并把焦点送回搜索框。 */
-  const closeSearchHelp = useCallback(() => {
-    setSearchHelpOpen(false);
-    searchBoxRef.current?.focus();
-  }, []);
-
-  /** 搜索命令弹窗打开时，按 Esc 关闭。 */
-  useEffect(() => {
-    if (!searchHelpOpen) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeSearchHelp();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeSearchHelp, searchHelpOpen]);
+  }, [openSearchOptions, searchInput.length]);
 
   /** 点列表里的胶囊：按 tag:组名:值 搜一次。 */
   const filterByLabel = useCallback(
@@ -1360,22 +1622,27 @@ export default function InboxPanel({
         result.kind === "score" ? String(result.scoreValue ?? "") : (result.labelName ?? "");
       const raw = `tag:${result.groupName}:${value}`;
       setSearchInput(raw);
-      void runSearch({ raw });
+      setSearchOptionsOpen(false);
+      if (searchInput === raw) void runSearch({ raw });
     },
-    [runSearch],
+    [runSearch, searchInput],
   );
 
-  /** 退出搜索，回到普通收件箱列表。 */
-  const clearSearch = useCallback(() => {
+  /** 退出搜索，回到普通收件箱列表；用户主动清空时顺手把搜索选项重新露出来。 */
+  const clearSearch = useCallback((showOptions = false) => {
     searchRequest.current += 1;
     searchInFlight.current = false;
     setSearching(false);
+    setSearchActive(false);
     setSearchInput("");
     setSearchRaw("");
+    submittedSearch.current = DEFAULT_SEARCH_CRITERIA;
+    hitsRef.current = [];
     setHits([]);
     setSearchTotal(0);
     setSearchNote("");
     setSearchError(undefined);
+    setSearchOptionsOpen(showOptions);
   }, []);
 
   /** 确认后停止该账号同步，再复用现有本机删除功能。 */
@@ -1412,7 +1679,7 @@ export default function InboxPanel({
     }
   }, [deleteAccountConfirm, accountDeleteBusy, selectedAccount, clearSearch, refreshSidebar]);
 
-  const searchMode = searchRaw !== "";
+  const searchMode = searchActive;
 
   const rows = useMemo(
     () =>
@@ -1484,12 +1751,12 @@ export default function InboxPanel({
   /** 批量已读后刷新侧栏；搜索中保留关键词重新搜索。 */
   const refreshAfterBulkRead = useCallback(async () => {
     await refreshSidebar();
-    if (searchRaw !== "") {
+    if (searchMode) {
       await runSearch({ raw: searchRaw });
     } else {
       await load(true);
     }
-  }, [refreshSidebar, searchRaw, runSearch, load]);
+  }, [refreshSidebar, searchMode, searchRaw, runSearch, load]);
 
   /** 批量标为已读；folderId 为空表示当前账号所有文件夹。 */
   const markAllRead = useCallback(
@@ -1840,19 +2107,55 @@ export default function InboxPanel({
   const accounts: AccountInboxSummary[] = summary?.accounts ?? [];
   const menuAccount = accountMenu?.account;
   const sidebarCompact = isSidebarCompact(widths.sidebar);
+  // 点右上角图标：收缩到最小宽度；已经是图标模式时，再点回到默认宽度。
+  const handleToggleSidebar = () => {
+    setPaneAnimating(true);
+    if (paneAnimTimer.current !== undefined) window.clearTimeout(paneAnimTimer.current);
+    paneAnimTimer.current = window.setTimeout(() => {
+      setPaneAnimating(false);
+      paneAnimTimer.current = undefined;
+    }, 280);
+    // 先让过渡样式落地（第一帧），再在第二帧改宽度，浏览器才认得出起点，动画才会跑。
+    if (paneAnimRaf.current !== undefined) window.cancelAnimationFrame(paneAnimRaf.current);
+    paneAnimRaf.current = window.requestAnimationFrame(() => {
+      paneAnimRaf.current = window.requestAnimationFrame(() => {
+        paneAnimRaf.current = undefined;
+        setSidebar(sidebarCompact ? DEFAULT_PANE_WIDTHS.sidebar : SIDEBAR_LIMITS.min);
+        persistPaneWidths();
+      });
+    });
+  };
+  // 搜索框比邮件列表更宽，最多 720 像素；窗口变窄时仍由父容器收住。
+  const searchMaxWidth = Math.max(widths.list, Math.min(720, widths.list + 240));
 
   return (
     <>
-      <div className="inbox-shell">
+      <div className={paneAnimating ? "inbox-shell is-pane-animating" : "inbox-shell"}>
         <AppTitleBar
-          leading={<AppBrand />}
+          leading={
+            <div className="titlebar-leading-row">
+              <AppBrand />
+              <button
+                type="button"
+                className="sidebar-collapse"
+                aria-label={sidebarCompact ? t("展开侧栏") : t("收起侧栏")}
+                title={sidebarCompact ? t("展开侧栏") : t("收起侧栏")}
+                onClick={handleToggleSidebar}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <rect x="3" y="4" width="18" height="16" rx="3" />
+                  <path d="M9 4v16" />
+                </svg>
+              </button>
+            </div>
+          }
           leadingWidth={widths.sidebar}
           className={sidebarCompact ? "inbox-titlebar is-sidebar-compact" : "inbox-titlebar"}
           centerOverlay={!settingsOpen}
           centerInsetStart={widths.sidebar}
           center={
             settingsOpen ? undefined : (
-            <div className="inbox-search" style={{ maxWidth: widths.list }}>
+            <div className="inbox-search" style={{ maxWidth: searchMaxWidth }}>
               {composeRequest && readingNotification && (
                 <button
                   type="button"
@@ -1862,7 +2165,7 @@ export default function InboxPanel({
                   {t("继续写信")}
                 </button>
               )}
-              <div className="inbox-search-field">
+              <div ref={searchFieldRef} className="inbox-search-field">
                 <svg
                   className="inbox-search-icon"
                   viewBox="0 0 24 24"
@@ -1879,19 +2182,53 @@ export default function InboxPanel({
                 <input
                   ref={searchBoxRef}
                   aria-label={t("搜索邮件")}
-                  aria-keyshortcuts="Control+K Meta+K"
+                  aria-keyshortcuts="Control+F Meta+F"
                   aria-busy={searching}
-                  title={t("输入 --help 查看命令使用方法")}
                   value={searchInput}
                   placeholder={t(SEARCH_PLACEHOLDER)}
-                  onChange={(event) => setSearchInput(event.target.value)}
+                  onFocus={() => {
+                    if (searchInput.length === 0) openSearchOptions();
+                  }}
+                  onClick={() => {
+                    if (searchInput.length === 0) openSearchOptions();
+                  }}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (
+                      value.length === 0 &&
+                      searchReadState === "any" &&
+                      searchAttachmentState === "any" &&
+                      !searchFlaggedOnly &&
+                      searchDateRange === "any"
+                    ) {
+                      clearSearch(true);
+                      return;
+                    }
+                    setSearchInput(value);
+                    setSearchOptionsOpen(value.length === 0);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
-                      // 帮助弹窗会自动聚焦“知道了”；拦住同一次回车继续点击它。
                       event.preventDefault();
+                      if (searchDebounceRef.current !== undefined) {
+                        window.clearTimeout(searchDebounceRef.current);
+                        searchDebounceRef.current = undefined;
+                      }
+                      setSearchOptionsOpen(false);
                       void runSearch();
                     }
-                    if (event.key === "Escape" && searchMode) clearSearch();
+                    if (event.key === "Escape") {
+                      if (searchOptionsOpen) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSearchOptionsOpen(false);
+                        return;
+                      }
+                      if (searchMode) {
+                        event.preventDefault();
+                        clearSearch(true);
+                      }
+                    }
                   }}
                 />
                 {searchInput.length > 0 ? (
@@ -1901,7 +2238,7 @@ export default function InboxPanel({
                     aria-label={t("清空搜索")}
                     title={t("清空搜索")}
                     onClick={() => {
-                      clearSearch();
+                      clearSearch(true);
                       searchBoxRef.current?.focus();
                     }}
                   >
@@ -1918,9 +2255,154 @@ export default function InboxPanel({
                     </svg>
                   </button>
                 ) : (
-                  <kbd className="inbox-search-shortcut" aria-hidden="true">Ctrl+K</kbd>
+                  <kbd className="inbox-search-shortcut" aria-hidden="true">Ctrl+F</kbd>
                 )}
+                <button
+                  type="button"
+                  className={searchOptionsOpen ? "inbox-search-options-button is-active" : "inbox-search-options-button"}
+                  aria-label={t("搜索选项")}
+                  title={t("搜索选项")}
+                  aria-haspopup="dialog"
+                  aria-expanded={searchOptionsOpen}
+                  aria-controls="search-options-popover"
+                  onClick={() => {
+                    if (searchOptionsOpen) setSearchOptionsOpen(false);
+                    else openSearchOptions();
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <path d="M4 7h16M7 12h10M10 17h4" />
+                  </svg>
+                </button>
               </div>
+              {searchOptionsOpen &&
+                createPortal(
+                  <div
+                    ref={searchOptionsRef}
+                    id="search-options-popover"
+                    className="search-options-popover"
+                    role="dialog"
+                    aria-label={t("搜索选项")}
+                    style={{
+                      top: searchOptionsPosition?.top ?? 52,
+                      left: searchOptionsPosition?.left ?? 12,
+                      width: searchOptionsPosition?.width ?? 360,
+                    }}
+                  >
+                    <section className="search-options-section">
+                      <div className="search-options-heading">{t("类型")}</div>
+                      <div className="search-segmented" role="group" aria-label={t("类型")}>
+                        {SEARCH_SCOPES.map((option) => {
+                          const selected = searchScope === option.value;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              className={
+                                selected
+                                  ? "search-segmented-option is-selected"
+                                  : "search-segmented-option"
+                              }
+                              aria-pressed={selected}
+                              onClick={() => {
+                                setSearchScope(option.value);
+                                searchBoxRef.current?.focus();
+                              }}
+                            >
+                              {t(option.label)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                    <section className="search-options-section">
+                      <div className="search-options-heading">{t("筛选条件")}</div>
+                      <div className="search-filter-dropdowns">
+                        <SearchSelect
+                          ariaLabel={t("状态")}
+                          caption={t("状态")}
+                          value={searchReadState}
+                          options={[
+                            { value: "any", label: t("不限") },
+                            { value: "unread", label: t("只看未读") },
+                            { value: "read", label: t("只看已读") },
+                          ]}
+                          open={openSelect === "read"}
+                          onToggle={() => setOpenSelect(openSelect === "read" ? null : "read")}
+                          onSelect={(value) => {
+                            setSearchReadState(value as ReadFilter);
+                            setOpenSelect(null);
+                            searchBoxRef.current?.focus();
+                          }}
+                        />
+                        <SearchSelect
+                          ariaLabel={t("附件")}
+                          caption={t("附件")}
+                          value={searchAttachmentState}
+                          options={[
+                            { value: "any", label: t("不限") },
+                            { value: "with", label: t("有附件") },
+                            { value: "without", label: t("无附件") },
+                          ]}
+                          open={openSelect === "attachment"}
+                          onToggle={() =>
+                            setOpenSelect(openSelect === "attachment" ? null : "attachment")
+                          }
+                          onSelect={(value) => {
+                            setSearchAttachmentState(value as AttachmentFilter);
+                            setOpenSelect(null);
+                            searchBoxRef.current?.focus();
+                          }}
+                        />
+                        <SearchSelect
+                          ariaLabel={t("时间")}
+                          caption={t("时间")}
+                          value={searchDateRange}
+                          options={[
+                            { value: "any", label: t("不限") },
+                            { value: "7d", label: t("最近7天") },
+                            { value: "30d", label: t("最近30天") },
+                            { value: "1y", label: t("最近一年") },
+                          ]}
+                          open={openSelect === "date"}
+                          onToggle={() => setOpenSelect(openSelect === "date" ? null : "date")}
+                          onSelect={(value) => {
+                            setSearchDateRange(value as DateRange);
+                            setOpenSelect(null);
+                            searchBoxRef.current?.focus();
+                          }}
+                        />
+                        <SearchSelect
+                          ariaLabel={t("红旗")}
+                          caption={t("红旗")}
+                          value={searchFlaggedOnly ? "flagged" : "any"}
+                          options={[
+                            { value: "any", label: t("不限") },
+                            { value: "flagged", label: t("只看红旗") },
+                          ]}
+                          open={openSelect === "flagged"}
+                          onToggle={() =>
+                            setOpenSelect(openSelect === "flagged" ? null : "flagged")
+                          }
+                          onSelect={(value) => {
+                            setSearchFlaggedOnly(value === "flagged");
+                            setOpenSelect(null);
+                            searchBoxRef.current?.focus();
+                          }}
+                        />
+                      </div>
+                    </section>
+                  </div>,
+                  document.body,
+                )}
             </div>
             )
           }
@@ -2565,58 +3047,6 @@ export default function InboxPanel({
           onClick={() => void startDeleteMessage(messageMenu.message)}
         >
           {t("删除")}</button>
-      </div>
-    )}
-
-    {searchHelpOpen && (
-      <div
-        className="ai-modal-backdrop"
-        role="presentation"
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeSearchHelp();
-        }}
-      >
-        <section
-          className="ai-modal search-help-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("搜索命令")}
-        >
-          <h3>{t("搜索命令")}</h3>
-          <p>{t("输入关键词，或把下面命令和关键词用空格组合起来。")}</p>
-          <dl className="search-help-commands">
-            <div>
-              <dt><code>{t("关键词")}</code></dt>
-              <dd>{t("搜索主题、发件人和正文。")}</dd>
-            </div>
-            <div>
-              <dt><code>{t("from:发件人")}</code></dt>
-              <dd>{t("只看某个发件人，例如 from:alice。")}</dd>
-            </div>
-            <div>
-              <dt><code>has:attachment</code></dt>
-              <dd>{t("只看带附件的邮件。")}</dd>
-            </div>
-            <div>
-              <dt><code>is:unread</code></dt>
-              <dd>{t("只看未读邮件。")}</dd>
-            </div>
-            <div>
-              <dt><code>before:YYYY-MM-DD</code></dt>
-              <dd>{t("只看这个日期以前的邮件。")}</dd>
-            </div>
-            <div>
-              <dt><code>{t("tag:组名:值")}</code></dt>
-              <dd>{t("按本地标签筛选，例如 tag:内容分类:账单。")}</dd>
-            </div>
-          </dl>
-          <p className="hint">{t("多个条件用空格连接，需要同时满足。")}</p>
-          <div className="form-actions">
-            <button type="button" className="primary" autoFocus onClick={closeSearchHelp}>
-              {t("知道了")}
-            </button>
-          </div>
-        </section>
       </div>
     )}
 

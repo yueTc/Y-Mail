@@ -392,6 +392,9 @@ export type OutboxKind = "new" | "reply" | "forward";
 /** 发件队列里一条记录的状态。 */
 export type OutboxState = "draft" | "queued" | "sending" | "sent" | "failed";
 
+/** 搜索关键词范围：全部字段、邮件头信息或正文。 */
+export type SearchScope = "all" | "mail" | "content";
+
 /** 搜索条件；`deep` 为真时先联网补一批未同步的历史。raw 支持 from: / has: / is: / before: / label:。 */
 export interface SearchQuery {
   raw: string;
@@ -399,6 +402,15 @@ export interface SearchQuery {
   offset?: number;
   limit?: number;
   deep?: boolean;
+  scope?: SearchScope;
+  /** 读没读：不限 / 只看未读 / 只看已读。省略即不限。 */
+  readState?: "any" | "unread" | "read";
+  /** 附件：不限 / 有附件 / 无附件。省略即不限。 */
+  attachmentState?: "any" | "with" | "without";
+  /** 只看标了红旗的邮件。 */
+  flaggedOnly?: boolean;
+  /** 只看这个时间（含）之后的邮件，ISO 时间串。 */
+  dateFrom?: string;
 }
 
 /** 一段高亮片段；`highlighted` 为真表示命中关键词。 */

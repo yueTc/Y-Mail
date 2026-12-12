@@ -56,13 +56,13 @@ pub use search::DeepSearchPage;
 /// 邮件头里的 RFC 2047 编码字解码；外壳组装展示字段时用，避免直接依赖 mail-mime。
 pub use mail_mime::decode_encoded_words;
 pub use mail_store::{
-    AccountInboxSummary, AiFunction, AiModelMapEntry, AiProviderKind, AiThinkingLevel, AttachmentState,
-    BodyState, ContactDraft, ContactImportRow, ContactImportStats, ContactScope, ContactSource, InboxFolder,
-    InboxMessage, InboxQuery, InboxThread, LabelGroup, LabelGroupKind, MailLabel, MailLabelSource,
-    McpAuditRecord, MessageGroupResult, MessageLocation, NewAiAudit, NewAiProvider, NewOutbox,
-    NotifyNewMailWhen, OutboxKind, OutboxState, SearchHit, SearchPage, SearchQuery, SnippetSegment, Store,
-    StoredAiAudit, StoredAiCache, StoredAiProvider, StoredAttachment, StoredContact, StoredContactGroup,
-    StoredOutbox, StoredSignature, SETTING_NOTIFY_NEW_MAIL_WHEN,
+    AccountInboxSummary, AiFunction, AiModelMapEntry, AiProviderKind, AiThinkingLevel, AttachmentFilter,
+    AttachmentState, BodyState, ContactDraft, ContactImportRow, ContactImportStats, ContactScope,
+    ContactSource, InboxFolder, InboxMessage, InboxQuery, InboxThread, LabelGroup, LabelGroupKind, MailLabel,
+    MailLabelSource, McpAuditRecord, MessageGroupResult, MessageLocation, NewAiAudit, NewAiProvider,
+    NewOutbox, NotifyNewMailWhen, OutboxKind, OutboxState, ReadFilter, SearchHit, SearchPage, SearchQuery,
+    SearchScope, SnippetSegment, Store, StoredAiAudit, StoredAiCache, StoredAiProvider, StoredAttachment,
+    StoredContact, StoredContactGroup, StoredOutbox, StoredSignature, SETTING_NOTIFY_NEW_MAIL_WHEN,
 };
 pub use paths::SqlitePaths;
 pub use secrets::{ChunkedSecretStore, KeyringSecretStore, MemorySecretStore, SecretStore, SecretStoreError};

@@ -103,18 +103,15 @@ describe("新安装账号引导", () => {
     await waitFor(() => expect(window.localStorage.getItem(ACCOUNT_SETUP_PROMPT_KEY)).toBeNull());
   });
 
-  it("应用版本变化后强制弹出，同一版本只弹一次", async () => {
+  it("应用版本变化不再自动弹出添加邮箱", async () => {
     window.localStorage.setItem(LAST_SEEN_APP_VERSION_KEY, "0.4.8");
-    const first = render(<App />);
+    render(<App />);
 
-    expect(await screen.findByText("更新账号引导已打开")).toBeTruthy();
+    // 启动默认回收件箱，不再因为版本变化弹「添加邮箱」。
+    expect(await screen.findByText("账号引导未打开")).toBeTruthy();
     await waitFor(() =>
       expect(window.localStorage.getItem(LAST_SEEN_APP_VERSION_KEY)).toBe("0.4.9"),
     );
-
-    first.unmount();
-    render(<App />);
-    await waitFor(() => expect(api.appVersion).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("账号引导未打开")).toBeTruthy();
+    expect(screen.queryByText("更新账号引导已打开")).toBeNull();
   });
 });

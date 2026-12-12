@@ -52,6 +52,42 @@ pub struct SearchPage {
     pub limit: i64,
 }
 
+/// 搜索范围：全部字段、邮件头信息或正文。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchScope {
+    /// 主题、发件人和正文都搜。
+    #[default]
+    All,
+    /// 只搜主题和发件人。
+    Mail,
+    /// 只搜正文。
+    Content,
+}
+
+/// 读没读：不限、只看未读、只看已读。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReadFilter {
+    /// 不限。
+    #[default]
+    Any,
+    /// 只看未读。
+    Unread,
+    /// 只看已读。
+    Read,
+}
+
+/// 附件情况：不限、有附件、无附件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AttachmentFilter {
+    /// 不限。
+    #[default]
+    Any,
+    /// 只看有附件。
+    With,
+    /// 只看没有附件。
+    Without,
+}
+
 /// 搜索条件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchQuery {
@@ -63,6 +99,16 @@ pub struct SearchQuery {
     pub offset: i64,
     /// 最多返回条数。
     pub limit: i64,
+    /// 关键词搜索范围。
+    pub scope: SearchScope,
+    /// 读没读的筛选。
+    pub read_state: ReadFilter,
+    /// 附件情况的筛选。
+    pub attachment_state: AttachmentFilter,
+    /// 是否只看标了红旗的邮件。
+    pub flagged_only: bool,
+    /// 只看这个时间（含）之后的邮件，ISO 时间串；None 表示不限。
+    pub date_from: Option<String>,
 }
 
 impl SearchQuery {
@@ -73,7 +119,65 @@ impl SearchQuery {
             account_id,
             offset: offset.max(0),
             limit: limit.clamp(1, 500),
+            scope: SearchScope::All,
+            read_state: ReadFilter::Any,
+            attachment_state: AttachmentFilter::Any,
+            flagged_only: false,
+            date_from: None,
         }
+    }
+
+    /// 设置关键词搜索范围。
+    pub fn with_scope(mut self, scope: SearchScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// 设置“未读 / 有附件”两个旧布尔筛选；内部转成新的三态枚举。
+    pub fn with_filters(mut self, unread_only: bool, has_attachments: bool) -> Self {
+        self.read_state = if unread_only {
+            ReadFilter::Unread
+        } else {
+            ReadFilter::Any
+        };
+        self.attachment_state = if has_attachments {
+            AttachmentFilter::With
+        } else {
+            AttachmentFilter::Any
+        };
+        self
+    }
+
+    /// 设置读没读的筛选。
+    pub fn with_read_state(mut self, state: ReadFilter) -> Self {
+        self.read_state = state;
+        self
+    }
+
+    /// 设置附件情况的筛选。
+    pub fn with_attachment_state(mut self, state: AttachmentFilter) -> Self {
+        self.attachment_state = state;
+        self
+    }
+
+    /// 设置是否只看红旗邮件。
+    pub fn with_flagged_only(mut self, flagged_only: bool) -> Self {
+        self.flagged_only = flagged_only;
+        self
+    }
+
+    /// 设置只看这个时间（含）之后的邮件。
+    pub fn with_date_from(mut self, date_from: Option<String>) -> Self {
+        self.date_from = date_from;
+        self
+    }
+
+    /// 除了搜索关键词，是否还带了任何结构化筛选。
+    fn has_structured_filters(&self) -> bool {
+        self.read_state != ReadFilter::Any
+            || self.attachment_state != AttachmentFilter::Any
+            || self.flagged_only
+            || self.date_from.is_some()
     }
 }
 
@@ -233,14 +337,30 @@ enum ScoreOp {
 }
 
 /// 查询只在一处拼装，两个分支（FTS / LIKE）共用同样的过滤条件。
-fn build_filter(parsed: &ParsedQuery, use_fts: bool, tag: Option<&ResolvedTag<'_>>) -> FilterBuilder {
+fn build_filter(
+    parsed: &ParsedQuery,
+    use_fts: bool,
+    tag: Option<&ResolvedTag<'_>>,
+    scope: SearchScope,
+) -> FilterBuilder {
     let mut builder = FilterBuilder {
         sql: Vec::new(),
         params: Vec::new(),
     };
 
     if use_fts {
-        let mut terms: Vec<String> = parsed.keywords.iter().map(|item| fts_phrase(item)).collect();
+        let mut terms: Vec<String> = parsed
+            .keywords
+            .iter()
+            .map(|item| {
+                let phrase = fts_phrase(item);
+                match scope {
+                    SearchScope::All => phrase,
+                    SearchScope::Mail => format!("{{subject from_name from_addr}} : {phrase}"),
+                    SearchScope::Content => format!("{{body_text}} : {phrase}"),
+                }
+            })
+            .collect();
         for value in &parsed.from {
             terms.push(format!("{{from_name from_addr}} : {}", fts_phrase(value)));
         }
@@ -249,12 +369,23 @@ fn build_filter(parsed: &ParsedQuery, use_fts: bool, tag: Option<&ResolvedTag<'_
     } else {
         for keyword in &parsed.keywords {
             let index = builder.push_param(like_pattern(keyword));
-            builder.sql.push(format!(
-                "(m.subject LIKE ?{index} ESCAPE '\\' OR m.from_name LIKE ?{index} ESCAPE '\\' \
-                 OR m.from_addr LIKE ?{index} ESCAPE '\\' \
-                 OR EXISTS (SELECT 1 FROM message_body b \
-                            WHERE b.message_id = m.id AND b.text_plain LIKE ?{index} ESCAPE '\\'))"
-            ));
+            let keyword_filter = match scope {
+                SearchScope::All => format!(
+                    "(m.subject LIKE ?{index} ESCAPE '\\' OR m.from_name LIKE ?{index} ESCAPE '\\' \
+                     OR m.from_addr LIKE ?{index} ESCAPE '\\' \
+                     OR EXISTS (SELECT 1 FROM message_body b \
+                                WHERE b.message_id = m.id AND b.text_plain LIKE ?{index} ESCAPE '\\'))"
+                ),
+                SearchScope::Mail => format!(
+                    "(m.subject LIKE ?{index} ESCAPE '\\' OR m.from_name LIKE ?{index} ESCAPE '\\' \
+                     OR m.from_addr LIKE ?{index} ESCAPE '\\')"
+                ),
+                SearchScope::Content => format!(
+                    "EXISTS (SELECT 1 FROM message_body b \
+                     WHERE b.message_id = m.id AND b.text_plain LIKE ?{index} ESCAPE '\\')"
+                ),
+            };
+            builder.sql.push(keyword_filter);
         }
         for value in &parsed.from {
             let index = builder.push_param(like_pattern(value));
@@ -347,7 +478,7 @@ impl Store {
     /// 全文搜索一页邮件，按时间倒序。
     pub fn search_messages(&self, query: &SearchQuery) -> Result<SearchPage, StoreError> {
         let parsed = parse_query(&query.raw);
-        if !parsed.is_effective() {
+        if !parsed.is_effective() && !query.has_structured_filters() {
             return Ok(SearchPage {
                 items: Vec::new(),
                 total: 0,
@@ -365,11 +496,28 @@ impl Store {
             Some(tag) => Some(self.resolve_tag(tag)?),
             None => None,
         };
-        let mut filter = build_filter(&parsed, use_fts, resolved_tag.as_ref());
+        let mut filter = build_filter(&parsed, use_fts, resolved_tag.as_ref(), query.scope);
         let mut where_parts = std::mem::take(&mut filter.sql);
         if let Some(account_id) = query.account_id {
             let index = filter.push_param(account_id);
             where_parts.push(format!("m.account_id = ?{index}"));
+        }
+        match query.read_state {
+            ReadFilter::Unread => where_parts.push("m.is_read = 0".to_string()),
+            ReadFilter::Read => where_parts.push("m.is_read = 1".to_string()),
+            ReadFilter::Any => {}
+        }
+        match query.attachment_state {
+            AttachmentFilter::With => where_parts.push("m.has_attachments = 1".to_string()),
+            AttachmentFilter::Without => where_parts.push("m.has_attachments = 0".to_string()),
+            AttachmentFilter::Any => {}
+        }
+        if query.flagged_only {
+            where_parts.push("m.is_flagged = 1".to_string());
+        }
+        if let Some(date_from) = &query.date_from {
+            let index = filter.push_param(date_from.clone());
+            where_parts.push(format!("m.date_utc >= ?{index}"));
         }
         let where_sql = where_parts.join(" AND ");
 
@@ -387,7 +535,7 @@ impl Store {
             .conn()
             .query_row(&count_sql, count_params.as_slice(), |row| row.get(0))?;
 
-        let snippet_expr = snippet_expression(&parsed, use_fts, &mut filter);
+        let snippet_expr = snippet_expression(&parsed, use_fts, query.scope, &mut filter);
         let mut list_params = filter.params;
         let limit_index = list_params.len() + 1;
         let offset_index = list_params.len() + 2;
@@ -416,7 +564,7 @@ impl Store {
             let snippet = if use_fts {
                 split_snippet(&raw_snippet)
             } else {
-                fallback_snippet(&message, &parsed, &raw_snippet)
+                fallback_snippet(&message, &parsed, query.scope, &raw_snippet)
             };
             items.push(SearchHit { message, snippet });
         }
@@ -488,9 +636,17 @@ fn fts_join(use_fts: bool) -> &'static str {
 }
 
 /// snippet 表达式；LIKE 分支要额外注册两个参数（匹配模式 + 原词用于定位窗口）。
-fn snippet_expression(parsed: &ParsedQuery, use_fts: bool, filter: &mut FilterBuilder) -> String {
+fn snippet_expression(
+    parsed: &ParsedQuery,
+    use_fts: bool,
+    scope: SearchScope,
+    filter: &mut FilterBuilder,
+) -> String {
     if use_fts {
         return "snippet(message_fts, -1, char(1), char(2), '…', 16)".to_string();
+    }
+    if scope == SearchScope::Mail {
+        return "''".to_string();
     }
     let Some(keyword) = parsed.keywords.first() else {
         return "''".to_string();
@@ -511,8 +667,15 @@ fn snippet_expression(parsed: &ParsedQuery, use_fts: bool, filter: &mut FilterBu
 }
 
 /// LIKE 分支的片段：优先正文窗口，其次主题。
-fn fallback_snippet(message: &InboxMessage, parsed: &ParsedQuery, body_window: &str) -> Vec<SnippetSegment> {
-    let source = if body_window.trim().is_empty() {
+fn fallback_snippet(
+    message: &InboxMessage,
+    parsed: &ParsedQuery,
+    scope: SearchScope,
+    body_window: &str,
+) -> Vec<SnippetSegment> {
+    let source = if scope == SearchScope::Content {
+        body_window.to_string()
+    } else if body_window.trim().is_empty() {
         message.subject.clone()
     } else {
         body_window.to_string()
@@ -588,7 +751,7 @@ mod tests {
 
     use mail_domain::FolderKind;
 
-    use super::{parse_query, SearchQuery};
+    use super::{parse_query, AttachmentFilter, ReadFilter, SearchQuery, SearchScope};
     use crate::sync::NewMessage;
     use crate::Store;
 
@@ -1042,6 +1205,211 @@ mod tests {
         assert_eq!(page.items[0].message.id, id);
     }
 
+    #[test]
+    fn 搜索范围能区分邮件头信息和正文() {
+        let store = migrated();
+        let a = account(&store, "a@example.com");
+        let f = inbox(&store, a);
+        store
+            .insert_messages(&[
+                message(
+                    a,
+                    f,
+                    1,
+                    "预算通知",
+                    "张三",
+                    "zhangsan@example.com",
+                    "2026-10-04T10:00:00Z",
+                    false,
+                    false,
+                ),
+                message(
+                    a,
+                    f,
+                    2,
+                    "普通主题",
+                    "李四",
+                    "lisi@example.com",
+                    "2026-10-04T11:00:00Z",
+                    false,
+                    false,
+                ),
+                message(
+                    a,
+                    f,
+                    3,
+                    "会议纪要",
+                    "预算助手",
+                    "budget@example.com",
+                    "2026-10-04T12:00:00Z",
+                    false,
+                    false,
+                ),
+            ])
+            .expect("插入邮件");
+        store
+            .save_message_body(message_id(&store, 1), Some("普通正文"), None)
+            .expect("写第一封正文");
+        store
+            .save_message_body(message_id(&store, 2), Some("预算明细在这里"), None)
+            .expect("写第二封正文");
+        store
+            .save_message_body(message_id(&store, 3), Some("普通正文"), None)
+            .expect("写第三封正文");
+
+        let all = store
+            .search_messages(&SearchQuery::new("预算", Some(a), 0, 50))
+            .expect("搜全部字段");
+        assert_eq!(all.total, 3);
+
+        let mail = store
+            .search_messages(&SearchQuery::new("预算", Some(a), 0, 50).with_scope(SearchScope::Mail))
+            .expect("只搜邮件头");
+        assert_eq!(mail.total, 2, "主题和发件人各命中一封");
+
+        let content = store
+            .search_messages(&SearchQuery::new("预算", Some(a), 0, 50).with_scope(SearchScope::Content))
+            .expect("只搜正文");
+        assert_eq!(content.total, 1);
+        assert_eq!(content.items[0].message.uid, 2);
+    }
+
+    #[test]
+    fn 结构化筛选可以单独使用并与关键词叠加() {
+        let store = migrated();
+        let a = account(&store, "a@example.com");
+        let f = inbox(&store, a);
+        store
+            .insert_messages(&[
+                message(
+                    a,
+                    f,
+                    1,
+                    "未读附件",
+                    "张三",
+                    "zhangsan@example.com",
+                    "2026-10-04T10:00:00Z",
+                    false,
+                    true,
+                ),
+                message(
+                    a,
+                    f,
+                    2,
+                    "未读无附件",
+                    "李四",
+                    "lisi@example.com",
+                    "2026-10-04T11:00:00Z",
+                    false,
+                    false,
+                ),
+                message(
+                    a,
+                    f,
+                    3,
+                    "已读附件",
+                    "王五",
+                    "wangwu@example.com",
+                    "2026-10-04T12:00:00Z",
+                    true,
+                    true,
+                ),
+            ])
+            .expect("插入邮件");
+
+        let filtered = store
+            .search_messages(&SearchQuery::new("", Some(a), 0, 50).with_filters(true, true))
+            .expect("只按结构化条件筛选");
+        assert_eq!(filtered.total, 1);
+        assert_eq!(filtered.items[0].message.uid, 1);
+
+        let combined = store
+            .search_messages(&SearchQuery::new("已读附件", Some(a), 0, 50).with_filters(true, true))
+            .expect("关键词和结构化条件叠加");
+        assert_eq!(combined.total, 0, "已读邮件不能再被未读条件命中");
+    }
+
+    #[test]
+    fn 新增筛选条件支持已读无附件红旗和起始时间() {
+        let store = migrated();
+        let a = account(&store, "a@example.com");
+        let f = inbox(&store, a);
+        let mut flagged = message(
+            a,
+            f,
+            2,
+            "乙",
+            "李四",
+            "lisi@example.com",
+            "2026-10-04T11:00:00Z",
+            true,
+            true,
+        );
+        flagged.is_flagged = true;
+        store
+            .insert_messages(&[
+                message(
+                    a,
+                    f,
+                    1,
+                    "甲",
+                    "张三",
+                    "zhangsan@example.com",
+                    "2026-10-04T10:00:00Z",
+                    false,
+                    false,
+                ),
+                flagged,
+                message(
+                    a,
+                    f,
+                    3,
+                    "丙",
+                    "王五",
+                    "wangwu@example.com",
+                    "2026-05-01T10:00:00Z",
+                    true,
+                    false,
+                ),
+            ])
+            .expect("插入邮件");
+
+        let read = store
+            .search_messages(&SearchQuery::new("", Some(a), 0, 50).with_read_state(ReadFilter::Read))
+            .expect("只看已读");
+        assert_eq!(read.total, 2, "乙、丙已读");
+
+        let without = store
+            .search_messages(
+                &SearchQuery::new("", Some(a), 0, 50).with_attachment_state(AttachmentFilter::Without),
+            )
+            .expect("只看无附件");
+        assert_eq!(without.total, 2, "甲、丙无附件");
+
+        let flagged_only = store
+            .search_messages(&SearchQuery::new("", Some(a), 0, 50).with_flagged_only(true))
+            .expect("只看红旗");
+        assert_eq!(flagged_only.total, 1);
+        assert_eq!(flagged_only.items[0].message.uid, 2);
+
+        let recent = store
+            .search_messages(
+                &SearchQuery::new("", Some(a), 0, 50)
+                    .with_date_from(Some("2026-09-01T00:00:00Z".to_string())),
+            )
+            .expect("只看某时间之后");
+        assert_eq!(recent.total, 2, "甲、乙在九月之后");
+
+        let combined = store
+            .search_messages(
+                &SearchQuery::new("", Some(a), 0, 50)
+                    .with_read_state(ReadFilter::Read)
+                    .with_attachment_state(AttachmentFilter::Without),
+            )
+            .expect("已读且无附件");
+        assert_eq!(combined.total, 1);
+        assert_eq!(combined.items[0].message.uid, 3);
+    }
     #[test]
     fn 组合过滤按账号与条件收窄() {
         let store = migrated();

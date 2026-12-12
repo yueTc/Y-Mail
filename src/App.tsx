@@ -5,7 +5,6 @@ import {
   consumeAccountSetupPromptPending,
   markAccountSetupPromptPending,
   rememberAppVersion,
-  shouldPromptForAppVersion,
   type AccountSetupPromptMode,
 } from "./accountSetupPrompt";
 import ContactsWorkspace from "./ContactsWorkspace";
@@ -49,7 +48,7 @@ export default function App() {
   const [composeSeed, setComposeSeed] = useState<InboxComposeSeed>();
   // 首次启动向导要用的设置；null 表示不显示向导。
   const [firstRunSettings, setFirstRunSettings] = useState<AppSettings | null>(null);
-  // 新安装只在缺账号时弹；应用版本变化后强制弹一次添加邮箱。
+  // 新安装只在缺账号时弹一次；升级不再自动弹「添加邮箱」。
   const [autoOpenAccountSetupMode, setAutoOpenAccountSetupMode] =
     useState<AccountSetupPromptMode | null>(null);
   // 自动检测更新：默认关、间隔 24 小时；真实值启动时从设置文件读。
@@ -79,15 +78,15 @@ export default function App() {
           if (consumeAccountSetupPromptPending()) {
             setAutoOpenAccountSetupMode("missing-account");
           }
+          // 记下当前版本即可，不再因为版本变化自动弹「添加邮箱」：
+          // 启动默认回到收件箱，需要加邮箱时由用户自己点入口。
           void api
             .appVersion()
             .then((version) => {
-              if (!cancelled && shouldPromptForAppVersion(version)) {
-                setAutoOpenAccountSetupMode("always");
-              }
+              if (!cancelled) rememberAppVersion(version);
             })
             .catch(() => {
-              // 版本读不到就跳过升级提醒，不影响正常启动。
+              // 版本读不到不影响正常启动。
             });
         }
         setAutoCheckUpdate(settings.autoCheckUpdate);

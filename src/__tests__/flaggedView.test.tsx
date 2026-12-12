@@ -1,6 +1,6 @@
 //! 「红旗邮件」左侧入口回归：每个账号的收件箱下面多一条，点了按账号看标红邮件。
 
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import InboxPanel, { SEARCH_PLACEHOLDER } from "../InboxPanel";
@@ -1313,14 +1313,14 @@ describe("收件箱右键按组修改", () => {
     expect(screen.queryByRole("menu", { name: "邮件菜单" })).toBeNull();
   });
 
-  it("去掉搜索按钮后仍能用 Ctrl+K 聚焦、回车本地搜索和 Esc 退出", async () => {
+  it("去掉搜索按钮后仍能用 Ctrl+F 聚焦、回车本地搜索和 Esc 退出", async () => {
     vi.mocked(api.searchMessages).mockResolvedValue({
       items: [], total: 0, offset: 0, limit: 200, deepSynced: false, deepError: null,
     });
     render(<InboxPanel />);
     const searchBox = screen.getByLabelText("搜索邮件") as HTMLInputElement;
 
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     expect(document.activeElement).toBe(searchBox);
     fireEvent.change(searchBox, { target: { value: "账单" } });
     fireEvent.keyDown(searchBox, { key: "Enter" });
@@ -1334,9 +1334,71 @@ describe("收件箱右键按组修改", () => {
     fireEvent.keyDown(searchBox, { key: "Escape" });
     expect(screen.queryByText("共找到 0 封，当前已显示 0 封")).toBeNull();
     expect(searchBox.value).toBe("");
-    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+K");
+    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+F");
   });
 
+  it("点搜索框会展开搜索选项，输入后收起，清空后重新显示", async () => {
+    render(<InboxPanel />);
+    const searchBox = screen.getByLabelText("搜索邮件") as HTMLInputElement;
+
+    expect(screen.queryByRole("dialog", { name: "搜索选项" })).toBeNull();
+    fireEvent.click(searchBox);
+    const dialog = await screen.findByRole("dialog", { name: "搜索选项" });
+    expect(within(dialog).queryByText("全部")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "邮件" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "邮件内容" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /状态/ })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /附件/ })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /时间/ })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: /红旗/ })).toBeTruthy();
+    expect(within(dialog).getByText("类型")).toBeTruthy();
+    expect(within(dialog).getByText("状态")).toBeTruthy();
+    expect(within(dialog).getByText("附件")).toBeTruthy();
+    expect(within(dialog).getByText("时间")).toBeTruthy();
+    expect(within(dialog).getByText("红旗")).toBeTruthy();
+    expect(within(searchBox.parentElement!).getByRole("button", { name: "搜索选项" })).toBeTruthy();
+
+    fireEvent.change(searchBox, { target: { value: "账单" } });
+    expect(screen.queryByRole("dialog", { name: "搜索选项" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(screen.getByRole("dialog", { name: "搜索选项" })).toBeTruthy();
+    expect(searchBox.value).toBe("");
+  });
+
+  it("搜索范围和筛选条件会随关键词一起提交", async () => {
+    vi.mocked(api.searchMessages).mockResolvedValue({
+      items: [], total: 0, offset: 0, limit: 200, deepSynced: false, deepError: null,
+    });
+    render(<InboxPanel />);
+    const searchBox = screen.getByLabelText("搜索邮件") as HTMLInputElement;
+
+    fireEvent.click(searchBox);
+    const dialog = screen.getByRole("dialog", { name: "搜索选项" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "邮件内容" }));
+    expect(document.activeElement).toBe(searchBox);
+    fireEvent.click(within(dialog).getByRole("button", { name: /状态/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "只看未读" }));
+    expect(document.activeElement).toBe(searchBox);
+    fireEvent.click(within(dialog).getByRole("button", { name: /附件/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "有附件" }));
+    expect(document.activeElement).toBe(searchBox);
+    fireEvent.click(within(dialog).getByRole("button", { name: /红旗/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "只看红旗" }));
+    expect(document.activeElement).toBe(searchBox);
+    fireEvent.change(searchBox, { target: { value: "账单" } });
+
+    await waitFor(() => expect(api.searchMessages).toHaveBeenCalledWith(
+      expect.objectContaining({
+        raw: "账单",
+        scope: "content",
+        readState: "unread",
+        attachmentState: "with",
+        flaggedOnly: true,
+        deep: false,
+      }),
+    ));
+  });
   it.each([
     { scenario: "正常续载", failFirst: false },
     { scenario: "续载失败后重试", failFirst: true },
@@ -1412,7 +1474,7 @@ describe("收件箱右键按组修改", () => {
     });
     expect(api.searchMessages).toHaveBeenCalledTimes(2);
     expect(api.searchMessages).toHaveBeenLastCalledWith({
-      raw: "关键词", offset: 1, limit: 200, deep: false,
+      raw: "关键词", scope: "mail", offset: 1, limit: 200, deep: false,
     });
     fireEvent.scroll(scroll);
     expect(api.searchMessages).toHaveBeenCalledTimes(2);
@@ -1424,7 +1486,7 @@ describe("收件箱右键按组修改", () => {
       fireEvent.scroll(scroll);
       await waitFor(() => expect(api.searchMessages).toHaveBeenCalledTimes(3));
       expect(api.searchMessages).toHaveBeenLastCalledWith({
-        raw: "关键词", offset: 1, limit: 200, deep: false,
+        raw: "关键词", scope: "mail", offset: 1, limit: 200, deep: false,
       });
     } else {
       await act(async () => finish(remaining));
@@ -1462,7 +1524,7 @@ describe("收件箱右键按组修改", () => {
 
     expect(searchBox.value).toBe("");
     expect(document.activeElement).toBe(searchBox);
-    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+K");
+    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+F");
     expect(screen.queryByRole("button", { name: "清空搜索" })).toBeNull();
     expect(screen.queryByText("共找到 0 封，当前已显示 0 封")).toBeNull();
     expect(screen.getByText("账单邮件")).toBeTruthy();
@@ -1492,23 +1554,43 @@ describe("收件箱右键按组修改", () => {
     expect(screen.queryByText(/旧搜索失败/)).toBeNull();
   });
 
-  it("搜索框使用简短提示，输入 --help 后仍弹窗说明命令且不发搜索请求", async () => {
+  it("输入和删减文字都会自动搜索，不再依赖回车，也不显示帮助文字", async () => {
+    vi.mocked(api.searchMessages).mockResolvedValue({
+      items: [], total: 0, offset: 0, limit: 200, deepSynced: false, deepError: null,
+    });
     render(<InboxPanel />);
 
     const searchBox = screen.getByLabelText("搜索邮件") as HTMLInputElement;
     expect(searchBox.placeholder).toBe(SEARCH_PLACEHOLDER);
-    expect(SEARCH_PLACEHOLDER).toBe("输入 --help 查看搜索语法");
-    expect(screen.queryByRole("button", { name: "搜索" })).toBeNull();
-    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+K");
-    fireEvent.change(searchBox, { target: { value: "--help" } });
-    const enter = createEvent.keyDown(searchBox, { key: "Enter", code: "Enter", cancelable: true });
-    fireEvent(searchBox, enter);
+    expect(SEARCH_PLACEHOLDER).toBe("搜索邮件");
+    expect(screen.queryByText(/--help/)).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "搜索命令" })).toBeNull();
+    expect(searchBox.parentElement?.querySelector("kbd")?.textContent).toBe("Ctrl+F");
 
-    // 浏览器会把未拦截的回车继续交给弹窗里自动聚焦的“知道了”，造成即开即关。
-    expect(enter.defaultPrevented).toBe(true);
-    expect(await screen.findByRole("dialog", { name: "搜索命令" })).toBeTruthy();
-    expect(screen.getByText("from:发件人")).toBeTruthy();
-    expect(vi.mocked(api.searchMessages)).not.toHaveBeenCalled();
+    const field = searchBox.parentElement as HTMLElement;
+    vi.spyOn(field, "getBoundingClientRect").mockReturnValue({
+      x: 100, y: 7, top: 7, left: 100, right: 580, bottom: 39, width: 480, height: 32,
+      toJSON: () => ({}),
+    } as DOMRect);
+    fireEvent.click(searchBox);
+    const dialog = await screen.findByRole("dialog", { name: "搜索选项" });
+    expect(dialog.style.width).toBe("480px");
+    expect(within(dialog).queryByText("全部")).toBeNull();
+
+    fireEvent.change(searchBox, { target: { value: "账单" } });
+    await waitFor(() => expect(api.searchMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ raw: "账单", scope: "mail", deep: false }),
+    ));
+    expect(screen.queryByRole("dialog", { name: "搜索选项" })).toBeNull();
+
+    fireEvent.change(searchBox, { target: { value: "账" } });
+    await waitFor(() => expect(api.searchMessages).toHaveBeenLastCalledWith(
+      expect.objectContaining({ raw: "账", scope: "mail", deep: false }),
+    ));
+    expect(api.searchMessages).toHaveBeenCalledTimes(2);
+
+    fireEvent.change(searchBox, { target: { value: "" } });
+    expect(await screen.findByRole("dialog", { name: "搜索选项" })).toBeTruthy();
   });
 });
 
