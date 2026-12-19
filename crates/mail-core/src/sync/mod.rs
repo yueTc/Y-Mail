@@ -4,6 +4,7 @@
 //! 取消是「先标记、再唤醒」的协作式退出，不做强制杀线程。
 
 pub(crate) mod fetcher;
+mod gmail;
 pub(crate) mod state;
 pub(crate) mod worker;
 

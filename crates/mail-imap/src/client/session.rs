@@ -527,8 +527,8 @@ impl ImapClient {
                 let detail = self.sanitize(&String::from_utf8_lossy(&line));
                 return Err(ConnectionError::rejected(format!("服务器不支持 IDLE：{detail}")));
             }
-            if line.starts_with(b"* BYE") {
-                return Err(ConnectionError::rejected("服务器中断了连接"));
+            if is_bye_line(&line) {
+                return Err(ConnectionError::network("服务器已结束收信连接"));
             }
         }
 
@@ -553,8 +553,8 @@ impl ImapClient {
             if is_change_line(&line) {
                 break IdleOutcome::Changed;
             }
-            if line.starts_with(b"* BYE") {
-                return Err(ConnectionError::rejected("服务器中断了连接"));
+            if is_bye_line(&line) {
+                return Err(ConnectionError::network("服务器已结束收信连接"));
             }
         };
 
@@ -873,7 +873,7 @@ async fn read_line_bytes(stream: &mut Stream, max: usize) -> Result<Vec<u8>, Con
             ))
         })?;
         if read == 0 {
-            return Err(ConnectionError::protocol("服务器没有应答就断开了连接"));
+            return Err(ConnectionError::network("服务器没有应答就断开了连接"));
         }
         buffer.push(byte[0]);
         if buffer.ends_with(b"\r\n") {
@@ -926,6 +926,12 @@ fn quote_literal(bytes: &[u8]) -> Vec<u8> {
     }
     out.push(b'"');
     out
+}
+
+fn is_bye_line(line: &[u8]) -> bool {
+    line.get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"* BYE"))
+        && line.get(5).is_none_or(u8::is_ascii_whitespace)
 }
 
 fn is_change_line(line: &[u8]) -> bool {

@@ -12,6 +12,8 @@ pub mod compose;
 pub mod connection;
 pub mod contacts;
 pub mod error;
+mod gmail;
+pub use gmail::GmailIdentity;
 pub mod inbox;
 pub mod label;
 pub mod mcp;

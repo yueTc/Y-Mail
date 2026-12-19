@@ -46,6 +46,7 @@ import MessageReader from "./MessageReader";
 import { GroupPills } from "./labelPill";
 import MessageClassificationMenu from "./MessageClassificationMenu";
 import FlagButton from "./FlagButton";
+import { useMailSelection, type ActivateMail, type MailAction } from "./useMailSelection";
 import AccountDialog from "./AccountDialog";
 import PaneResizer from "./PaneResizer";
 import {
@@ -389,14 +390,20 @@ export function inboxEmptyHint(options: {
   return t("这里还没有邮件。");
 }
 
-/** 同步状态里挑“最需要注意”的一个，用于统一收件箱的聚合徽标。 */
+function syncFailed(status: SyncStatus): boolean {
+  return status.needsReauth || status.state === "error" || status.state === "needs_reauth";
+}
+
+function syncWorking(state: SyncStatus["state"]): boolean {
+  return state === "connecting" || state === "syncing" || state === "backfilling";
+}
+
+/** 多账号时，刷新按钮的提示优先说明错误，再说明同步进度。 */
 export function worstSyncStatus(list: SyncStatus[]): SyncStatus | undefined {
   if (list.length === 0) return undefined;
   const rank = (status: SyncStatus): number => {
-    if (status.needsReauth || status.state === "error") return 0;
-    if (status.state === "syncing" || status.state === "backfilling" || status.state === "connecting") {
-      return 1;
-    }
+    if (syncFailed(status)) return 0;
+    if (syncWorking(status.state)) return 1;
     if (status.state === "idle" || status.state === "idle_waiting") return 2;
     return 3;
   };
@@ -407,8 +414,8 @@ export function worstSyncStatus(list: SyncStatus[]): SyncStatus | undefined {
   return worst;
 }
 
-/** 同步徽标的人话说明；鼠标悬停或键盘聚焦时可见。 */
-export function syncBadgeTitle(status: SyncStatus): string {
+/** 刷新按钮悬停时，逐个列出邮箱的进度和错误。 */
+function syncAccountTitle(status: SyncStatus): string {
   const parts = [t("账号 {0}", [status.email]), t("状态 {0}", [status.stateLabel])];
   if (status.total > 0) parts.push(t("进度 {0}/{1}", [status.progress, status.total]));
   else if (status.progress > 0) parts.push(t("已处理 {0} 封", [status.progress]));
@@ -416,18 +423,8 @@ export function syncBadgeTitle(status: SyncStatus): string {
   return parts.join(t("；"));
 }
 
-/** 同步徽标的状态配色类名。 */
-export function syncBadgeClass(status: SyncStatus): string {
-  if (status.needsReauth || status.state === "error") return "sync-badge danger";
-  if (status.state === "syncing" || status.state === "backfilling" || status.state === "connecting") {
-    return "sync-badge syncing";
-  }
-  if (status.state === "stopped" || status.state === "idle_waiting") return "sync-badge paused";
-  return "sync-badge";
-}
-
-/** 徽标状态仍取最需注意的账号，数量按当前范围合计；总数未齐时不显示局部合计。 */
-export function syncBadgeText(
+/** 总数未齐时不显示局部合计。 */
+export function syncSummaryText(
   status: SyncStatus,
   statuses: readonly SyncStatus[] = [status],
 ): string {
@@ -445,12 +442,10 @@ export function syncJustSettled(
   previous: ReadonlyMap<number, SyncStatus["state"]>,
   list: SyncStatus[],
 ): boolean {
-  const working = (state: SyncStatus["state"]): boolean =>
-    state === "connecting" || state === "syncing" || state === "backfilling";
   return list.some((status) => {
     const before = previous.get(status.accountId);
-    if (working(status.state)) return false;
-    return before === undefined || working(before);
+    if (syncWorking(status.state)) return false;
+    return before === undefined || syncWorking(before);
   });
 }
 
@@ -516,11 +511,11 @@ export function searchRows(hits: SearchHit[]): InboxRow[] {
  */
 function handleRowKeyDown(
   event: ReactKeyboardEvent<HTMLElement>,
-  onActivate: () => void,
+  onActivate: ActivateMail,
 ): void {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
-    onActivate();
+    onActivate(event);
     return;
   }
   if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -565,7 +560,7 @@ function MessageRow({
   message: InboxMessage;
   child?: boolean;
   selected?: boolean;
-  onOpen?: () => void;
+  onOpen?: ActivateMail;
   onToggleFlag?: (message: InboxMessage) => void;
   onLabelClick?: (result: GroupResult) => void;
 }) {
@@ -576,6 +571,7 @@ function MessageRow({
     <div
       className={className}
       data-read={message.isRead ? "true" : "false"}
+      aria-pressed={selected}
       onClick={onOpen}
       role={onOpen ? "button" : undefined}
       tabIndex={onOpen === undefined ? undefined : 0}
@@ -619,7 +615,7 @@ function SearchResultRow({
 }: {
   hit: SearchHit;
   selected?: boolean;
-  onOpen: () => void;
+  onOpen: ActivateMail;
   onToggleFlag?: (message: InboxMessage) => void;
   onLabelClick?: (result: GroupResult) => void;
 }) {
@@ -629,6 +625,7 @@ function SearchResultRow({
     <div
       className={className}
       data-read={message.isRead ? "true" : "false"}
+      aria-pressed={selected}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -834,7 +831,7 @@ export default function InboxPanel({
   const [accountDeleteError, setAccountDeleteError] = useState("");
   // 正在执行「停止后立即启动」的账号；按账号分开记，避免互相挡住。
   const [syncingAccounts, setSyncingAccounts] = useState<Set<number>>(new Set());
-  const [accountSyncError, setAccountSyncError] = useState("");
+  const [restartErrors, setRestartErrors] = useState<Map<number, string>>(new Map());
   // 文件夹右键菜单：落在哪个文件夹上、鼠标位置在哪。
   const [folderMenu, setFolderMenu] = useState<{ folder: InboxFolder; x: number; y: number }>();
   // 文件夹操作弹窗：新建根文件夹 / 新建子文件夹 / 重命名 / 删除。
@@ -851,6 +848,7 @@ export default function InboxPanel({
   // 邮件右键菜单与「立即分类」的一次性外发确认。
   const [messageMenu, setMessageMenu] = useState<{
     message: InboxMessage;
+    batch?: boolean;
     x: number;
     y: number;
   }>();
@@ -869,7 +867,7 @@ export default function InboxPanel({
   const [classifySkipNext, setClassifySkipNext] = useState(false);
   // 正在编辑的账号：邮箱栏只有摘要，右键「编辑」时先取回完整账号再开弹窗。
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  // 各账号同步状态快照；邮件列表工具栏用它显示当前账号状态徽标。
+  // 刷新按钮只反映当前范围内的邮箱状态。
   const [syncStatuses, setSyncStatuses] = useState<SyncStatus[]>([]);
   // 上一轮同步状态，用来判断新账号是否刚完成首次拉取。
   const lastSyncStates = useRef<Map<number, SyncStatus["state"]>>(new Map());
@@ -1858,6 +1856,36 @@ export default function InboxPanel({
     [unreadOnly, refreshSidebar, load],
   );
 
+  // 一批操作只更新一次各个列表。未成功的邮件仍保留原状态。
+  function applyBatch(action: MailAction, ids: Set<number>) {
+    const patch = (message: InboxMessage): InboxMessage => {
+      if (!ids.has(message.id)) return message;
+      if (action === "read" || action === "unread") return { ...message, isRead: action === "read" };
+      if (action === "delete") return message;
+      return { ...message, isFlagged: action === "star" };
+    };
+    const keep = (message: InboxMessage) => action !== "delete" || !ids.has(message.id);
+    setSelectedMessage((old) => old && keep(old) ? patch(old) : undefined);
+    setChildren((old) => new Map([...old].map(([key, list]) => [key, list.filter(keep).map(patch)])));
+    const remove = action === "delete" || (effectiveUnread && action === "read") ||
+      (effectiveFlagged && action === "unstar");
+    if (remove) {
+      const removed = messages.filter((message) => ids.has(message.id)).length;
+      setTotal((count) => Math.max(0, count - removed));
+    }
+    setMessages((old) => remove ? old.filter((message) => !ids.has(message.id)) : old.map(patch));
+    if (listThreadMode) void load(true);
+    if (searchMode) {
+      setHits((old) => old.filter((hit) => keep(hit.message)).map((hit) => ({ ...hit, message: patch(hit.message) })));
+      void runSearch({ raw: searchRaw });
+    }
+    void refreshSidebar();
+  }
+
+  const selectionScope = JSON.stringify([query, listThreadMode, unifiedView, accountRevision, settingsOpen,
+    searchMode, searchRaw, searchInput, searchScope, searchReadState, searchAttachmentState, searchFlaggedOnly, searchDateRange]);
+  const selection = useMailSelection(rows, selectionScope, openMessage, applyBatch, setStatusNote);
+
   /** 把某个旗标状态铺到所有共享状态源：列表、会话、子邮件、搜索结果、读信页。 */
   const applyMessageFlag = useCallback((id: number, isFlagged: boolean) => {
     const patch = (item: InboxMessage): InboxMessage =>
@@ -1976,10 +2004,11 @@ export default function InboxPanel({
   }, [applyClassificationUpdate]);
 
   // 回调跟着当前筛选更新；事件本身只订阅一次，避免刷新时出现监听空档。
-  const notificationHandlers = useRef({ openMessage, onNotificationOpen });
+  const selectSingle = selection.single;
+  const notificationHandlers = useRef({ openMessage, onNotificationOpen, selectSingle });
   useEffect(() => {
-    notificationHandlers.current = { openMessage, onNotificationOpen };
-  }, [openMessage, onNotificationOpen]);
+    notificationHandlers.current = { openMessage, onNotificationOpen, selectSingle };
+  }, [openMessage, onNotificationOpen, selectSingle]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -2003,6 +2032,7 @@ export default function InboxPanel({
               }
               setReadingNotification(true);
               setError(undefined);
+              notificationHandlers.current.selectSingle(message.id);
               await notificationHandlers.current.openMessage(message);
             } catch (caught) {
               if (!cancelled && request === latestRequest) setNotificationError(describeError(caught));
@@ -2028,7 +2058,17 @@ export default function InboxPanel({
     const refresh = async () => {
       try {
         const list = await api.syncStatus();
-        if (!cancelled) setSyncStatuses(list);
+        if (cancelled) return;
+        setSyncStatuses(list);
+        // 在设置页恢复同步后，也要清掉此前手动启动失败留下的提示。
+        setRestartErrors((old) => {
+          if (!old.size) return old;
+          const next = new Map(old);
+          for (const item of list) {
+            if (syncWorking(item.state) || item.state === "idle_waiting") next.delete(item.accountId);
+          }
+          return next.size === old.size ? old : next;
+        });
       } catch {
         // 同步状态读不到不影响收发，静默即可。
       }
@@ -2054,55 +2094,75 @@ export default function InboxPanel({
     );
   }, [syncStatuses, refreshAll]);
 
-  /** 统一入口统计所有账号，选中账号后只统计该账号。 */
-  const currentSyncStatuses = useMemo(
-    // 同步管理器会保留已停止的状态；删除后的账号不再参与数量合计。
-    () => syncStatuses.filter((item) =>
-      summary?.accounts.some((account) => account.accountId === item.accountId)
-      && (selectedAccount === undefined || item.accountId === selectedAccount),
-    ),
-    [syncStatuses, selectedAccount, summary],
+  // 统一入口只统计仍存在的邮箱，切到账号后只看该账号。
+  const scopedAccounts = (summary?.accounts ?? []).filter(
+    (account) => selectedAccount === undefined || account.accountId === selectedAccount,
   );
-  // 空闲不等于正在工作，不把「等待新邮件」这类常驻状态塞进顶栏。
-  const visibleSyncStatuses = useMemo(
-    () => currentSyncStatuses.filter(
-      (status) => status.state !== "idle" && status.state !== "idle_waiting",
-    ),
-    [currentSyncStatuses],
+  const scopedIds = new Set(scopedAccounts.map((account) => account.accountId));
+  const visibleSyncStatuses = syncStatuses.filter(
+    (item) => scopedIds.has(item.accountId) &&
+      (syncFailed(item) || (item.state !== "idle" && item.state !== "idle_waiting")),
   );
   const currentSync = worstSyncStatus(visibleSyncStatuses);
+  const failedIds = new Set(visibleSyncStatuses.filter(syncFailed).map((item) => item.accountId));
+  const restartMessages: string[] = [];
+  for (const account of scopedAccounts) {
+    const message = restartErrors.get(account.accountId);
+    if (message) {
+      failedIds.add(account.accountId);
+      restartMessages.push(`${account.email} · ${message}`);
+    }
+  }
+  const restarting = scopedAccounts.some((account) => syncingAccounts.has(account.accountId));
+  const spinning = restarting || visibleSyncStatuses.some((item) => !syncFailed(item) && syncWorking(item.state));
+  const refreshTitle = [
+    failedIds.size ? t("刷新并重试同步") : t("刷新"),
+    ...restartMessages,
+    ...(currentSync ? [syncSummaryText(currentSync, visibleSyncStatuses)] : []),
+    ...visibleSyncStatuses.map(syncAccountTitle),
+  ].join("\n");
 
-  /** 同步失败或需要重新授权时的重试入口。 */
-  const retrySync = useCallback(async () => {
+  /** 右键立即同步和刷新按钮重试都只重启指定账号。 */
+  async function restartAccounts(ids: number[]) {
+    setSyncingAccounts((old) => new Set([...old, ...ids]));
+    const errors = new Map<number, string>();
     try {
-      await api.stopSync(selectedAccount);
-      await api.startSync(selectedAccount);
+      for (const id of ids) {
+        try {
+          await api.stopSync(id);
+          await api.startSync(id);
+        } catch (caught) {
+          errors.set(id, describeError(caught));
+        }
+      }
+      setRestartErrors((old) => {
+        const next = new Map(old);
+        for (const id of ids) next.delete(id);
+        for (const [id, message] of errors) next.set(id, message);
+        return next;
+      });
       setSyncStatuses(await api.syncStatus());
     } catch (caught) {
       setError(describeError(caught));
-    }
-  }, [selectedAccount]);
-
-  /** 账号右键「立即同步」：只重启这一账号，复用同步页的停止后再启动做法。 */
-  const syncAccountNow = useCallback(async (account: AccountInboxSummary) => {
-    setAccountMenu(undefined);
-    setAccountSyncError("");
-    setSyncingAccounts((current) => new Set(current).add(account.accountId));
-    setStatusNote(t("正在同步「{0}」", [account.displayName || account.email]));
-    try {
-      await api.stopSync(account.accountId);
-      await api.startSync(account.accountId);
-      setSyncStatuses(await api.syncStatus());
-    } catch (caught) {
-      setAccountSyncError(describeError(caught));
     } finally {
-      setSyncingAccounts((current) => {
-        const next = new Set(current);
-        next.delete(account.accountId);
+      setSyncingAccounts((old) => {
+        const next = new Set(old);
+        for (const id of ids) next.delete(id);
         return next;
       });
     }
-  }, []);
+  }
+
+  function syncAccountNow(account: AccountInboxSummary) {
+    setAccountMenu(undefined);
+    setStatusNote(t("正在同步「{0}」", [account.displayName || account.email]));
+    return restartAccounts([account.accountId]);
+  }
+
+  function refreshInbox() {
+    if (failedIds.size) void restartAccounts([...failedIds]);
+    void refreshAll();
+  }
 
   const accounts: AccountInboxSummary[] = summary?.accounts ?? [];
   const menuAccount = accountMenu?.account;
@@ -2468,35 +2528,18 @@ export default function InboxPanel({
                   {effectiveUnread && <circle cx="19" cy="5" r="2.5" fill="currentColor" stroke="none" />}
                 </svg>
               </button>
-              {currentSync && (
-                <span
-                  className={syncBadgeClass(currentSync)}
-                  tabIndex={0}
-                  role="status"
-                  title={visibleSyncStatuses.map(syncBadgeTitle).join("\n")}
-                >
-                  {syncBadgeText(currentSync, visibleSyncStatuses)}
-                </span>
-              )}
-              {currentSync && (currentSync.needsReauth || currentSync.state === "error") && (
-                <button
-                  type="button"
-                  className="titlebar-retry"
-                  onClick={() => void retrySync()}
-                >
-                  {t("重试")}
-                </button>
-              )}
-              {(loading || searching) && (
+              {searching && (
                 <span className="hint titlebar-loading">{t("加载中……")}</span>
               )}
               <button
                 type="button"
-                className="inbox-icon-button titlebar-icon-button"
+                className="inbox-icon-button titlebar-icon-button inbox-refresh"
                 aria-label={t("刷新")}
-                title={t("刷新")}
-                onClick={() => void refreshAll()}
-                disabled={loading}
+                aria-description={refreshTitle}
+                aria-busy={spinning}
+                title={refreshTitle}
+                onClick={refreshInbox}
+                disabled={loading || restarting}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M3 11a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 7" />
@@ -2504,6 +2547,7 @@ export default function InboxPanel({
                   <path d="M21 13a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 17" />
                   <path d="M3 22v-5h5" />
                 </svg>
+                {failedIds.size > 0 && <span className="sync-error-dot" aria-hidden="true" />}
               </button>
             </>
             )
@@ -2732,9 +2776,9 @@ export default function InboxPanel({
             {t("加载失败：")}{error}
           </p>
         )}
-        {accountSyncError && (
+        {restartMessages.length > 0 && (
           <p className="error" role="alert">
-            {t("同步操作失败：")}{accountSyncError}
+            {t("同步操作失败：")}{restartMessages.join(t("；"))}
           </p>
         )}
         {searchError && (
@@ -2779,16 +2823,18 @@ export default function InboxPanel({
                     transform: `translateY(${item.start}px)`,
                     minHeight: inboxRowHeight(row.kind),
                   }}
-                  onContextMenu={(event) =>
-                    openMessageMenu(
-                      event,
-                      row.kind === "thread"
-                        ? row.thread.latest
-                        : row.kind === "search"
-                          ? row.hit.message
-                          : row.message,
-                    )
-                  }
+                  onContextMenu={(event) => {
+                    const message = row.kind === "thread" ? row.thread.latest :
+                      row.kind === "search" ? row.hit.message : row.message;
+                    if (selection.busy) return event.preventDefault();
+                    if (selection.multiple && row.kind !== "thread" && selection.ids.has(message.id)) {
+                      event.preventDefault();
+                      setMessageMenu({ message, batch: true, x: event.clientX, y: event.clientY });
+                      return;
+                    }
+                    if (selection.multiple) selection.clear();
+                    openMessageMenu(event, message);
+                  }}
                 >
                   {row.kind === "thread" ? (
                     <ThreadRow
@@ -2799,18 +2845,18 @@ export default function InboxPanel({
                   ) : row.kind === "search" ? (
                     <SearchResultRow
                       hit={row.hit}
-                      selected={selectedMessage?.id === row.hit.message.id}
-                      onOpen={() => void openMessage(row.hit.message)}
-                      onToggleFlag={(message) => void toggleFlag(message)}
+                      selected={selection.ids.has(row.hit.message.id)}
+                      onOpen={(event) => selection.activate(row.hit.message, event)}
+                      onToggleFlag={selection.busy ? undefined : (message) => void toggleFlag(message)}
                       onLabelClick={filterByLabel}
                     />
                   ) : (
                     <MessageRow
                       message={row.message}
                       child={row.kind === "thread-message"}
-                      selected={selectedMessage?.id === row.message.id}
-                      onOpen={() => void openMessage(row.message)}
-                      onToggleFlag={(message) => void toggleFlag(message)}
+                      selected={selection.ids.has(row.message.id)}
+                      onOpen={(event) => selection.activate(row.message, event)}
+                      onToggleFlag={selection.busy ? undefined : (message) => void toggleFlag(message)}
                       onLabelClick={filterByLabel}
                     />
                   )}
@@ -2819,6 +2865,7 @@ export default function InboxPanel({
             })}
           </div>
         </div>
+        {selection.footer}
       </section>
 
       <PaneResizer
@@ -3000,7 +3047,7 @@ export default function InboxPanel({
       </div>
     )}
 
-    {messageMenu && (
+    {messageMenu && (!messageMenu.batch || (selection.multiple && selection.ids.has(messageMenu.message.id))) && (
       <div
         className="context-menu"
         role="menu"
@@ -3011,42 +3058,48 @@ export default function InboxPanel({
         }}
         onClick={(event) => event.stopPropagation()}
       >
-        <button
-          type="button"
-          role="menuitem"
-          className="context-menu-item"
-          onClick={() => composeFromMessage("reply", messageMenu.message)}
-        >
-          {t("回复")}</button>
-        <button
-          type="button"
-          role="menuitem"
-          className="context-menu-item"
-          onClick={() => composeFromMessage("forward", messageMenu.message)}
-        >
-          {t("转发")}</button>
-        <button
-          type="button"
-          role="menuitem"
-          className="context-menu-item"
-          onClick={() => void startClassify(messageMenu.message)}
-          disabled={classifyBusy}
-        >
-          {t("立即分类")}</button>
-        <MessageClassificationMenu
-          groups={menuGroups}
-          loading={menuGroupsLoading}
-          error={menuGroupsError}
-          onSetValue={(groupId, labelId, scoreValue) => void setGroupValue(groupId, labelId, scoreValue)}
-          onClearValue={(groupId) => void clearGroupValue(groupId)}
-        />
-        <button
-          type="button"
-          role="menuitem"
-          className="context-menu-item danger"
-          onClick={() => void startDeleteMessage(messageMenu.message)}
-        >
-          {t("删除")}</button>
+        {messageMenu.batch ? (
+          selection.menuItems(() => setMessageMenu(undefined))
+        ) : (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="context-menu-item"
+              onClick={() => composeFromMessage("reply", messageMenu.message)}
+            >
+              {t("回复")}</button>
+            <button
+              type="button"
+              role="menuitem"
+              className="context-menu-item"
+              onClick={() => composeFromMessage("forward", messageMenu.message)}
+            >
+              {t("转发")}</button>
+            <button
+              type="button"
+              role="menuitem"
+              className="context-menu-item"
+              onClick={() => void startClassify(messageMenu.message)}
+              disabled={classifyBusy}
+            >
+              {t("立即分类")}</button>
+            <MessageClassificationMenu
+              groups={menuGroups}
+              loading={menuGroupsLoading}
+              error={menuGroupsError}
+              onSetValue={(groupId, labelId, scoreValue) => void setGroupValue(groupId, labelId, scoreValue)}
+              onClearValue={(groupId) => void clearGroupValue(groupId)}
+            />
+            <button
+              type="button"
+              role="menuitem"
+              className="context-menu-item danger"
+              onClick={() => void startDeleteMessage(messageMenu.message)}
+            >
+              {t("删除")}</button>
+          </>
+        )}
       </div>
     )}
 

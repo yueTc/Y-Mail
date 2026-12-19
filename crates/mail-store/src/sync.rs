@@ -557,10 +557,16 @@ impl Store {
 
     /// 批量写入邮件元数据，返回真正新插入的本地邮件编号（重复的跳过）。
     pub fn insert_messages_returning_ids(&self, messages: &[NewMessage]) -> Result<Vec<i64>, StoreError> {
-        if messages.is_empty() {
-            return Ok(Vec::new());
-        }
         let tx = self.conn().unchecked_transaction()?;
+        let ids = Self::insert_rows(&tx, messages)?;
+        tx.commit()?;
+        Ok(ids)
+    }
+
+    pub(crate) fn insert_rows(
+        tx: &rusqlite::Transaction<'_>,
+        messages: &[NewMessage],
+    ) -> Result<Vec<i64>, StoreError> {
         let mut inserted_ids = Vec::new();
         {
             let mut stmt = tx.prepare(
@@ -628,7 +634,6 @@ impl Store {
                 refresh.execute([folder_id])?;
             }
         }
-        tx.commit()?;
         Ok(inserted_ids)
     }
 

@@ -25,6 +25,7 @@ pub struct ConnectionReport {
 
 /// 自检计划：收件与发件服务器的全部参数，外加已经定好的代理路线。
 pub(crate) struct ProbePlan {
+    gmail_email: Option<String>,
     /// 收件服务器探测参数。
     pub imap: mail_imap::ProbeRequest,
     /// 发件服务器探测参数。
@@ -41,6 +42,8 @@ impl ProbePlan {
         let timeout = mail_net::DEFAULT_TIMEOUT;
         let auth = AuthMaterial::for_account(draft.auth_type, secret.clone());
         Self {
+            gmail_email: crate::gmail::eligible(draft.auth_type, draft.oauth_provider, &draft.imap.host)
+                .then(|| draft.email.clone()),
             imap: mail_imap::ProbeRequest {
                 host: draft.imap.host.clone(),
                 port: draft.imap.port,
@@ -64,15 +67,50 @@ impl ProbePlan {
 
 /// 执行自检：先收件后发件；只有临时网络问题会重试，最终失败标出环节。
 pub(crate) async fn run(plan: &ProbePlan) -> Result<ConnectionReport, ConnectionError> {
-    let imap = retry_transient(|| mail_imap::probe(&plan.imap, plan.route.as_ref()))
-        .await
-        .map_err(|err| with_stage("收件服务器", err))?;
+    let mut unavailable = None;
+    let mut count = None;
+    if let Some(email) = &plan.gmail_email {
+        let checked = retry_transient(|| async {
+            let mut gmail = crate::gmail::Gmail::new(
+                Secret::new(plan.imap.auth.expose().to_owned()),
+                plan.route.clone(),
+            );
+            gmail.verify(email).await?;
+            let data = gmail.get("labels?fields=labels(id)").await?;
+            data["labels"]
+                .as_array()
+                .map(Vec::len)
+                .ok_or_else(|| ConnectionError::protocol("谷歌未返回邮箱标签"))
+        })
+        .await;
+        match checked {
+            Ok(n) if plan.smtp.host.eq_ignore_ascii_case("smtp.gmail.com") => {
+                // 收发使用同一授权及地址，自检不投递测试邮件。
+                return Ok(ConnectionReport {
+                    imap_folder_count: n,
+                    smtp_mechanism: "Gmail API (443)".into(),
+                });
+            }
+            Ok(n) => count = Some(n),
+            Err(err) if crate::gmail::disabled(&err) => unavailable = Some(err),
+            Err(err) => return Err(with_stage("收件服务器", err)),
+        }
+    }
+    let imap_folder_count = match count {
+        Some(n) => n,
+        None => {
+            retry_transient(|| mail_imap::probe(&plan.imap, plan.route.as_ref()))
+                .await
+                .map_err(|err| with_stage("收件服务器", unavailable.unwrap_or(err)))?
+                .folder_count
+        }
+    };
     let smtp = retry_transient(|| mail_smtp::probe(&plan.smtp, plan.route.as_ref()))
         .await
         .map_err(|err| with_stage("发件服务器", err))?;
 
     Ok(ConnectionReport {
-        imap_folder_count: imap.folder_count,
+        imap_folder_count,
         smtp_mechanism: smtp.mechanism,
     })
 }

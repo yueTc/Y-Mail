@@ -14,8 +14,7 @@ import {
   formatListTime,
   inboxEmptyHint,
   inboxRowHeight,
-  syncBadgeClass,
-  syncBadgeText,
+  syncSummaryText,
   syncJustSettled,
   worstSyncStatus,
 } from "../InboxPanel";
@@ -217,7 +216,7 @@ describe("列表行高", () => {
   });
 });
 
-describe("同步状态徽标", () => {
+describe("刷新按钮上的同步状态", () => {
   const base: SyncStatus = {
     accountId: 1,
     email: "a@example.com",
@@ -253,13 +252,11 @@ describe("同步状态徽标", () => {
     expect(syncJustSettled(empty, syncing)).toBe(false);
   });
 
-  it("有进度时徽标带进度，失败用 danger 类", () => {
-    const failed: SyncStatus = { ...base, state: "error", stateLabel: "失败", needsReauth: true };
-    expect(syncBadgeClass(failed)).toBe("sync-badge danger");
-    expect(syncBadgeText({ ...base, state: "syncing", stateLabel: "同步中", progress: 3, total: 10 })).toBe(
+  it("悬停提示在已知总数时显示同步进度", () => {
+    expect(syncSummaryText({ ...base, state: "syncing", stateLabel: "同步中", progress: 3, total: 10 })).toBe(
       "同步中 3/10",
     );
-    expect(syncBadgeText(base)).toBe("空闲");
+    expect(syncSummaryText(base)).toBe("空闲");
   });
 });
 

@@ -713,8 +713,7 @@ textarea:focus {
 }
 
 .titlebar-contact-button,
-.titlebar-back,
-.titlebar-retry {
+.titlebar-back {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -747,14 +746,9 @@ textarea:focus {
 }
 
 .titlebar-contact-button:hover:not(:disabled),
-.titlebar-back:hover:not(:disabled),
-.titlebar-retry:hover:not(:disabled) {
+.titlebar-back:hover:not(:disabled) {
   background: var(--state-hover-bg);
   color: var(--text);
-}
-
-.titlebar-retry {
-  color: var(--danger);
 }
 
 .titlebar-icon-button {
@@ -1342,6 +1336,7 @@ textarea:focus {
 }
 
 .inbox-row[role="button"] {
+  user-select: none;
   cursor: pointer;
 }
 
@@ -1484,8 +1479,47 @@ textarea:focus {
 
 /* ===== 读信窗格（Wave 4） ===== */
 
-.inbox-row-selected {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+.inbox-row-selected,
+.inbox-row-selected:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.mail-selection {
+  flex: none;
+  padding: 6px 10px 6px 16px;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  font-size: 13px;
+}
+
+.mail-selection-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.mail-selection-summary button {
+  padding: 4px 7px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--accent);
+  background: transparent;
+  border-color: transparent;
+}
+
+.mail-selection button:hover:not(:disabled) {
+  background: var(--state-hover-bg);
+}
+
+.mail-selection .error {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.mail-delete-dialog::backdrop {
+  background: var(--overlay);
 }
 
 .reader-pane {
@@ -3621,36 +3655,33 @@ button:focus-visible,
   background: var(--danger-bg);
 }
 
-/* 工具栏同步状态：进行中 / 暂停 / 出错三种状态颜色区分开。 */
-.sync-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--field-bg);
-  color: var(--text-muted);
-  font-size: var(--font-tiny);
-  line-height: 1.6;
-  white-space: nowrap;
+/* 只有双箭头转动，多账号同时同步和报错时，红点仍固定在按钮右上角。 */
+.inbox-refresh {
+  position: relative;
 }
 
-.sync-badge.syncing {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+.inbox-refresh[aria-busy="true"] > svg {
+  animation: inline-spinner-spin 1.2s linear infinite;
+  transform-origin: center;
 }
 
-.sync-badge.paused {
-  color: var(--text-muted);
-  border-color: color-mix(in srgb, var(--text-muted) 45%, transparent);
-  background: var(--state-loading-bg);
+.inbox-refresh .sync-error-dot {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e23e45;
+  box-shadow: 0 0 0 1.5px var(--panel-solid);
+  pointer-events: none;
 }
 
-.sync-badge.danger {
-  color: var(--danger);
-  border-color: var(--danger-border);
-  background: var(--danger-bg);
+@media (prefers-reduced-motion: reduce) {
+  .inbox-refresh[aria-busy="true"] > svg {
+    animation: none;
+    color: var(--accent);
+  }
 }
 
 /* 同步面板：每行一张小卡片，信息和按钮分开排。 */

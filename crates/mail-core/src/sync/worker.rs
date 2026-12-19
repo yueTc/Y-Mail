@@ -111,7 +111,7 @@ pub(super) async fn run(ctx: Arc<WorkerContext>) {
             break;
         }
         set_status(&ctx, SyncState::Connecting, 0, 0, "正在连接服务器");
-        match session(&ctx).await {
+        match session(&ctx, &mut attempt).await {
             Ok(()) => break,
             Err(failure) => {
                 if failure.needs_reauth {
@@ -149,7 +149,11 @@ pub(super) async fn run(ctx: Arc<WorkerContext>) {
                         SyncState::Error,
                         0,
                         0,
-                        &format!("{}；已转慢速轮询", failure.message),
+                        &format!(
+                            "{}；{} 秒后自动重试，也可点击刷新立即重试",
+                            failure.message,
+                            ctx.config.slow_poll_interval.as_secs().max(1)
+                        ),
                     );
                     if ctx.cancel.sleep(ctx.config.slow_poll_interval).await {
                         break;
@@ -162,7 +166,39 @@ pub(super) async fn run(ctx: Arc<WorkerContext>) {
 }
 
 /// 一次完整连接：登录、列文件夹、跑同步，最后守着收件箱。
-async fn session(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
+async fn session(ctx: &Arc<WorkerContext>, attempt: &mut u32) -> Result<(), Failure> {
+    dispatch(ctx, Some(attempt)).await
+}
+
+async fn dispatch(ctx: &Arc<WorkerContext>, mut attempt: Option<&mut u32>) -> Result<(), Failure> {
+    let account = load_account(ctx)?;
+    let active = super::gmail::active(ctx)?;
+    let mut unavailable = None;
+    if crate::gmail::enabled(&account) {
+        match super::gmail::run(ctx, &account, attempt.as_deref_mut()).await {
+            Err(err) if !active && !super::gmail::active(ctx)? && err.message == crate::gmail::DISABLED => {
+                unavailable = Some(err)
+            }
+            result => return result,
+        }
+    } else if active {
+        return Err(Failure::internal(
+            "该邮箱已切换到谷歌网页收信，请检查谷歌授权设置",
+        ));
+    }
+    let result = match attempt {
+        Some(attempt) => imap_session(ctx, attempt).await,
+        None => imap_once(ctx).await,
+    };
+    result.map_err(|mut err| {
+        if let Some(web) = unavailable {
+            err.message = format!("{}。原收信方式也失败了：{}", web.message, err.message);
+        }
+        err
+    })
+}
+
+async fn imap_session(ctx: &Arc<WorkerContext>, attempt: &mut u32) -> Result<(), Failure> {
     let account = load_account(ctx)?;
     let secret = load_secret(ctx, &account).await?;
     let route = resolve_route_with(&ctx.store, ctx.secrets.as_ref(), account.proxy)
@@ -179,15 +215,28 @@ async fn session(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
 
     let mut client = ImapClient::connect(&client_config, route.as_ref())
         .await
-        .map_err(Failure::connection)?;
+        .map_err(|mut error| {
+            if client_config.host.eq_ignore_ascii_case("imap.gmail.com")
+                && matches!(
+                    error.kind,
+                    ConnectionErrorKind::NetworkUnreachable | ConnectionErrorKind::Timeout
+                )
+            {
+                error.message = format!(
+                    "谷歌收信连接失败（imap.gmail.com:{}）：{}",
+                    client_config.port, error.message
+                );
+            }
+            Failure::connection(error)
+        })?;
     let folders = client.list_folders().await.map_err(Failure::connection)?;
     align_folders(ctx, &folders)?;
     flush_pending(ctx, &mut client).await?;
 
     let syncable = syncable_folders(&folders);
-    count_server_totals(ctx, &mut client, &syncable).await;
+    count_server_totals(ctx, &mut client, &syncable).await?;
     let job_id = start_job(ctx);
-    let outcome = run_folders(ctx, &mut client, &syncable).await;
+    let outcome = run_folders(ctx, &mut client, &syncable, attempt).await;
     if let Some(job_id) = job_id {
         match &outcome {
             Ok(()) => finish_job(ctx, job_id, true, 0, None),
@@ -204,6 +253,9 @@ async fn session(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
 ///
 /// 搜索的「按需深拉」用它：不挂 IDLE、不进常驻循环，跑完就把连接放掉。
 pub(super) async fn sync_once(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
+    dispatch(ctx, None).await
+}
+async fn imap_once(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
     let account = load_account(ctx)?;
     let secret = load_secret(ctx, &account).await?;
     let route = resolve_route_with(&ctx.store, ctx.secrets.as_ref(), account.proxy)
@@ -290,6 +342,10 @@ pub(super) async fn flush_pending(ctx: &Arc<WorkerContext>, client: &mut ImapCli
 
 /// 单独开一次连接把待同步红旗写回服务器（界面点红旗后立刻用）。
 pub(super) async fn flush_flags(ctx: &Arc<WorkerContext>) -> Result<(), Failure> {
+    if super::gmail::active(ctx)? {
+        let account = load_account(ctx)?;
+        return super::gmail::flush(ctx, &account).await;
+    }
     let pending = {
         let store = lock_store(&ctx.store);
         store.list_pending_flags(ctx.account_id).map_err(Failure::store)?
@@ -320,31 +376,25 @@ pub(super) async fn flush_flags(ctx: &Arc<WorkerContext>) -> Result<(), Failure>
 
 /// 数一遍服务器上该账号所有可同步文件夹的邮件总数，写进状态快照。
 ///
-/// 只统计一次；单个文件夹打不开或搜索失败按 0 计，不让统计拖垮整轮同步。
-async fn count_server_totals(ctx: &Arc<WorkerContext>, client: &mut ImapClient, folders: &[FolderInfo]) {
+/// SELECT 已返回邮件数。重连时不再逐文件夹检索全部邮件编号。
+async fn count_server_totals(
+    ctx: &Arc<WorkerContext>,
+    client: &mut ImapClient,
+    folders: &[FolderInfo],
+) -> Result<(), Failure> {
     set_status(ctx, SyncState::Syncing, 0, 0, "正在统计邮件总数……");
     let mut total: i64 = 0;
     for info in folders {
         if ctx.cancel.is_cancelled() {
-            return;
+            return Ok(());
         }
-        if let Err(error) = client.select(&info.server_path).await {
-            tracing::warn!(
-                account = ctx.account_id,
-                folder = %info.full_path,
-                error = %error,
-                "统计邮件总数时打开文件夹失败，按 0 计"
-            );
-            continue;
-        }
-        match client.uid_search_after(1).await {
-            Ok(uids) => total = total.saturating_add(uids.len() as i64),
-            Err(error) => tracing::warn!(
-                account = ctx.account_id,
-                folder = %info.full_path,
-                error = %error,
-                "统计邮件总数失败，按 0 计"
-            ),
+        match client.select(&info.server_path).await {
+            Ok(status) => total = total.saturating_add(i64::from(status.exists)),
+            Err(error) if error.kind == ConnectionErrorKind::Rejected => {
+                tracing::warn!(account = ctx.account_id, "统计邮件总数时文件夹不可用，按 0 计");
+            }
+            // 连接已断或命令超时后不能再用这条连接向其他文件夹发请求。
+            Err(error) => return Err(Failure::connection(error)),
         }
     }
     let count = {
@@ -353,6 +403,7 @@ async fn count_server_totals(ctx: &Arc<WorkerContext>, client: &mut ImapClient, 
     };
     let synced = if total > 0 { count.min(total) } else { count };
     set_status(ctx, SyncState::Syncing, synced, total, "");
+    Ok(())
 }
 
 /// 先逐文件夹落一遍数据，再进入守着收件箱的循环。
@@ -360,6 +411,7 @@ async fn run_folders(
     ctx: &Arc<WorkerContext>,
     client: &mut ImapClient,
     folders: &[FolderInfo],
+    attempt: &mut u32,
 ) -> Result<(), Failure> {
     for info in folders {
         if ctx.cancel.is_cancelled() {
@@ -367,6 +419,8 @@ async fn run_folders(
         }
         sync_folder(ctx, client, info).await?;
     }
+    // 一轮同步已成功，下一次断线是新故障，不能累计进此前的连续失败次数。
+    *attempt = 0;
     live_loop(ctx, client, folders).await
 }
 
@@ -439,7 +493,7 @@ fn load_account(ctx: &WorkerContext) -> Result<Account, Failure> {
         .ok_or_else(|| Failure::internal("账号不存在或已被删除"))
 }
 
-async fn load_secret(ctx: &WorkerContext, account: &Account) -> Result<Secret, Failure> {
+pub(super) async fn load_secret(ctx: &WorkerContext, account: &Account) -> Result<Secret, Failure> {
     crate::oauth::active_secret(&ctx.store, ctx.secrets.as_ref(), account)
         .await
         .map_err(|error| match error {
@@ -454,14 +508,14 @@ async fn load_secret(ctx: &WorkerContext, account: &Account) -> Result<Secret, F
         })
 }
 
-fn start_job(ctx: &WorkerContext) -> Option<i64> {
+pub(super) fn start_job(ctx: &WorkerContext) -> Option<i64> {
     let store = lock_store(&ctx.store);
     store
         .create_sync_job(ctx.account_id, None, SyncJobKind::Initial)
         .ok()
 }
 
-fn finish_job(ctx: &WorkerContext, job_id: i64, ok: bool, progress: i64, error: Option<&str>) {
+pub(super) fn finish_job(ctx: &WorkerContext, job_id: i64, ok: bool, progress: i64, error: Option<&str>) {
     let store = lock_store(&ctx.store);
     let state = if ok {
         SyncJobState::Completed

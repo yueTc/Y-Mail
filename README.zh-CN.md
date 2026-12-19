@@ -26,7 +26,10 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 
 ---
 
-> 当前版本 `0.4.11`。产品名 `Y-Mail`，机器标识 `com.ymail.desktop`。
+> 当前版本 `0.4.12`。产品名 `Y-Mail`，机器标识 `com.ymail.desktop`。
+>
+> 升级前请退出程序，备份邮件数据目录。首次运行会将数据库升级到第 20 版，旧版无法直接打开升级后的数据库。
+> 标准 Gmail 账号通过谷歌官方接口（443 端口）收发邮件。使用自建谷歌应用时，请在对应项目中启用 Gmail API。
 
 ## 亮点
 
@@ -81,7 +84,7 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 
 | 平台 | 安装包 |
 |---|---|
-| **Windows 10 / 11（x64）** | [`Y-Mail_0.4.11_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.11/Y-Mail_0.4.11_x64_en-US.msi)（MSI，推荐，约 14 MB）<br/>[`Y-Mail_0.4.11_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.11/Y-Mail_0.4.11_x64-setup.exe)（NSIS，约 10 MB） |
+| **Windows 10 / 11（x64）** | [`Y-Mail_0.4.12_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.12/Y-Mail_0.4.12_x64_en-US.msi)（MSI，推荐，约 14 MB）<br/>[`Y-Mail_0.4.12_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.12/Y-Mail_0.4.12_x64-setup.exe)（NSIS，约 10 MB） |
 
 仓库目前只发布 Windows x64 的两个安装包（MSI 与 NSIS，装哪个都行）；其它平台暂未提供。
 

@@ -313,6 +313,15 @@ impl MailEngine {
             (location.account_id, location.folder_path, location.uid, trash)
         };
 
+        if let Some((mut gmail, id)) = self.gmail_for_message(account_id, message_id).await? {
+            gmail.delete(&id, permanent).await?;
+            let store = lock_store(&self.store);
+            store.remove_gmail_message(account_id, &id)?;
+            if store.message_location(message_id)?.is_some() {
+                store.delete_message(message_id)?;
+            }
+            return Ok(());
+        }
         let mut client = self.connect_client(account_id).await?;
         client.select(&folder_path).await?;
         if permanent {

@@ -127,6 +127,16 @@ pub enum MessageError {
 
 /// 把一封结构化邮件组装成 MIME 字节。
 pub fn build_message(message: &OutgoingMessage) -> Result<BuiltMessage, MessageError> {
+    build_for_delivery(message, false)
+}
+
+/// Gmail API 从信头取全部收件人，密送头只放进提交给谷歌的专用副本。
+/// 普通 SMTP 信件和追加到已发送的副本绝不能走此入口。
+pub fn build_gmail_submission(message: &OutgoingMessage) -> Result<BuiltMessage, MessageError> {
+    build_for_delivery(message, true)
+}
+
+fn build_for_delivery(message: &OutgoingMessage, gmail: bool) -> Result<BuiltMessage, MessageError> {
     let from_address = normalize_address(&message.from_address)
         .ok_or_else(|| MessageError::Invalid("发件人地址为空或不合法".to_string()))?;
     let recipients = collect_recipients(message)?;
@@ -136,6 +146,9 @@ pub fn build_message(message: &OutgoingMessage) -> Result<BuiltMessage, MessageE
 
     let message_id = make_message_id(&from_address);
     let mut out = String::with_capacity(2048);
+    if gmail && !message.bcc.is_empty() {
+        out.push_str(&format!("Bcc: {}\r\n", format_mailbox_list(&message.bcc)));
+    }
     push_headers(&mut out, message, &from_address, &message_id);
 
     let body_part = body_part(message)?;
@@ -574,6 +587,28 @@ mod tests {
             inline_images: Vec::new(),
             date_unix: 1_700_000_000,
         }
+    }
+
+    #[test]
+    fn 谷歌提交副本包含密送而普通邮件不带密送头() {
+        let mut draft = message();
+        draft.bcc = vec![Mailbox::new("hidden@example.com")];
+        draft.cc = vec![Mailbox::new("copy@example.com")];
+        draft.attachments.push(OutgoingAttachment {
+            filename: "note.txt".into(),
+            mime_type: "text/plain".into(),
+            bytes: b"test".to_vec(),
+        });
+        let web = super::build_gmail_submission(&draft).unwrap();
+        let raw = String::from_utf8(web.raw).unwrap();
+        assert!(raw.contains("Bcc: <hidden@example.com>\r\n"));
+        assert!(raw.contains("Cc: <copy@example.com>\r\n"));
+        assert!(raw.contains("multipart/mixed"));
+        assert_eq!(web.recipients.len(), 3);
+        let smtp = String::from_utf8(build_message(&draft).unwrap().raw).unwrap();
+        assert!(!smtp.contains("hidden@example.com"));
+        draft.bcc = vec![Mailbox::new("bad@example.com\r\nTo: injected@example.com")];
+        assert!(super::build_gmail_submission(&draft).is_err());
     }
 
     fn decode_blocks(text: &str) -> String {

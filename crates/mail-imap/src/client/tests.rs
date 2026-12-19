@@ -363,6 +363,44 @@ async fn 增补搜索会过滤rfc陷阱() {
 }
 
 #[tokio::test]
+async fn idle等待时区分意外断线和明确拒绝() {
+    for (reply, expected) in [
+        ("+ idling\r\n", ConnectionErrorKind::NetworkUnreachable),
+        (
+            "* bye Session expired\r\n",
+            ConnectionErrorKind::NetworkUnreachable,
+        ),
+        ("a003 NO unavailable\r\n", ConnectionErrorKind::Rejected),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定");
+        let addr = listener.local_addr().expect("地址");
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("接受");
+            let mut reader = greeting(socket).await;
+            let _ = read_line(&mut reader).await;
+            reader.get_mut().write_all(b"a001 OK\r\n").await.expect("登录");
+            let _ = read_line(&mut reader).await;
+            reader
+                .get_mut()
+                .write_all(b"* CAPABILITY IMAP4rev1 IDLE\r\na002 OK\r\n")
+                .await
+                .expect("能力");
+            assert_eq!(read_line(&mut reader).await, "a003 IDLE");
+            reader.get_mut().write_all(reply.as_bytes()).await.expect("应答");
+        });
+        let mut client = ImapClient::connect(&config(addr.port()), None)
+            .await
+            .expect("连接");
+        let err = client
+            .idle_wait(Duration::from_secs(3))
+            .await
+            .expect_err("应断开");
+        assert_eq!(err.kind, expected);
+        server.await.expect("假服务器");
+    }
+}
+
+#[tokio::test]
 async fn idle等到变化会返回() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定");
     let addr = listener.local_addr().expect("地址");

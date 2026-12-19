@@ -398,7 +398,7 @@ fn addresses_json(list: &[Address]) -> String {
 }
 
 /// 读设置项里的补齐范围，缺省用引擎参数。
-fn history_range(ctx: &Arc<WorkerContext>) -> HistoryRange {
+pub(super) fn history_range(ctx: &WorkerContext) -> HistoryRange {
     let store = lock_store(&ctx.store);
     let value = store.get_setting("sync.history_range").ok().flatten();
     let days = store

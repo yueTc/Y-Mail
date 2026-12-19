@@ -30,6 +30,8 @@ struct Script {
     incremental_uids: Vec<u32>,
     /// `UID 1:n` 补齐搜索命中的 UID。
     older_uids: Vec<u32>,
+    /// 模拟完成初次同步后，由服务器结束等待中的会话。
+    disconnect_on_idle: bool,
 }
 
 impl Script {
@@ -40,6 +42,7 @@ impl Script {
             snapshot_uids,
             incremental_uids: Vec::new(),
             older_uids: Vec::new(),
+            disconnect_on_idle: false,
         }
     }
 }
@@ -166,11 +169,15 @@ async fn handle_connection(socket: TcpStream, script: Script) {
         if upper.starts_with("LOGIN") {
             write(&mut reader, &format!("{tag} OK LOGIN completed\r\n")).await;
         } else if upper.starts_with("CAPABILITY") {
+            let idle = if script.disconnect_on_idle { " IDLE" } else { "" };
             write(
                 &mut reader,
-                &format!("* CAPABILITY IMAP4rev1 ID\r\n{tag} OK completed\r\n"),
+                &format!("* CAPABILITY IMAP4rev1 ID{idle}\r\n{tag} OK completed\r\n"),
             )
             .await;
+        } else if upper == "IDLE" && script.disconnect_on_idle {
+            write(&mut reader, "+ idling\r\n* BYE Session expired\r\n").await;
+            return;
         } else if upper.starts_with("ID ") {
             write(&mut reader, &format!("{tag} OK\r\n")).await;
         } else if upper.starts_with("LIST") {
@@ -241,7 +248,7 @@ async fn handle_connection(socket: TcpStream, script: Script) {
 }
 
 /// 直接调 `sync_folder` 用的最小上下文（不带真实凭据）。
-fn context(engine: &MailEngine, account_id: i64) -> Arc<WorkerContext> {
+pub(super) fn context(engine: &MailEngine, account_id: i64) -> Arc<WorkerContext> {
     Arc::new(WorkerContext {
         account_id,
         store: engine.store.clone(),
@@ -281,7 +288,7 @@ fn worker_ctx(
 }
 
 /// 起一个临时引擎，并给账号塞一条内存凭据。
-fn engine_with_account(
+pub(super) fn engine_with_account(
     email: &str,
     port: u16,
     key: Option<&str>,
@@ -416,6 +423,7 @@ async fn 断点续传不会重拉已入库邮件并接着补齐() {
                 snapshot_uids: (1..=12).collect(),
                 incremental_uids: vec![13],
                 older_uids: (1..=9).collect(),
+                disconnect_on_idle: false,
             },
         ],
     ));
@@ -531,6 +539,46 @@ async fn 连不上会退避重试并最终连上() {
         ctx.status.lock().expect("状态").state,
         SyncState::Stopped,
         "线程收尾应落到「已停止」"
+    );
+}
+
+#[tokio::test]
+async fn 每次同步成功后再断线都能快速重连() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("绑定");
+    let port = listener.local_addr().expect("地址").port();
+    let (engine, secrets, account_id) = engine_with_account("resume@example.com", port, Some("acct"));
+    let ctx = worker_ctx(
+        &engine,
+        account_id,
+        secrets,
+        SyncConfig {
+            max_retries: 1,
+            backoff_base: Duration::from_millis(5),
+            slow_poll_interval: Duration::from_secs(60),
+            ..SyncConfig::default()
+        },
+    );
+    let handle = tokio::spawn(run(ctx.clone()));
+    // 每次都是登录并完成整轮同步后才断线，不应累计成连续失败。
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().await.expect("接受");
+            let mut script = Script::snapshot(7, vec![1, 2]);
+            script.disconnect_on_idle = true;
+            handle_connection(socket, script).await;
+            assert_eq!(ctx.status.lock().expect("状态").total, 2, "使用文件夹返回的总数");
+        }
+        let (socket, _) = listener.accept().await.expect("第二次重连");
+        ctx.cancel.cancel();
+        drop(socket);
+    })
+    .await;
+    ctx.cancel.cancel();
+    handle.await.expect("同步线程");
+    result.expect("正常同步过的连接中断后不应直接等一分钟");
+    assert_eq!(
+        engine.store().count_account_messages(account_id).expect("计数"),
+        2
     );
 }
 

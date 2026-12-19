@@ -72,6 +72,8 @@ vi.mock("../api", () => ({
     syncStatus: vi.fn(),
     startSync: vi.fn(),
     stopSync: vi.fn(),
+    previewDeleteMessage: vi.fn(),
+    deleteMessage: vi.fn(),
     setMessageRead: vi.fn(),
     setMessageFlagged: vi.fn(),
     searchMessages: vi.fn(),
@@ -664,14 +666,16 @@ describe("邮箱栏右键添加和删除", () => {
     }]);
     render(<InboxPanel />);
     const dialog = await openDelete();
-    expect(await screen.findByText("同步中 3/3")).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    await waitFor(() => expect(refresh.title).toContain("同步中 3/3"));
     vi.mocked(api.inboxSummary).mockResolvedValue({ accounts: [], totalMessages: 0, totalUnread: 0 });
     fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: /测试账号/ })).toBeNull());
     const poll = intervalSpy.mock.calls.find((call) => call[1] === 2000)?.[0];
     expect(typeof poll).toBe("function");
     await act(async () => { if (typeof poll === "function") await poll(); });
-    expect(screen.queryByText("同步中 3/3")).toBeNull();
+    expect(refresh.title).not.toContain("同步中 3/3");
+    expect(refresh.getAttribute("aria-busy")).toBe("false");
     intervalSpy.mockRestore();
   });
 
@@ -811,7 +815,10 @@ describe("邮箱右键立即同步", () => {
     fireEvent.contextMenu(account);
     fireEvent.click(screen.getByRole("menuitem", { name: "立即同步" }));
 
-    expect(await screen.findByText("同步操作失败：连接失败")).toBeTruthy();
+    expect(await screen.findByText("同步操作失败：a@example.com · 连接失败")).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: "刷新" });
+    expect(refresh.querySelector(".sync-error-dot")).toBeTruthy();
+    expect(refresh.title).toContain("连接失败");
     fireEvent.contextMenu(account);
     const menu = screen.getByRole("menu", { name: "邮箱菜单" });
     const syncItem = within(menu).getByRole("menuitem", { name: "立即同步" }) as HTMLButtonElement;
@@ -1156,6 +1163,234 @@ describe("收件箱右键立即分类", () => {
   });
 });
 
+function menuMessage(overrides: Partial<InboxMessage> = {}): InboxMessage {
+  return {
+    id: 42,
+    accountId: 1,
+    folderId: 10,
+    uid: 42,
+    threadKey: "t42",
+    subject: "账单邮件",
+    fromName: "张三",
+    fromAddr: "z@example.com",
+    dateUtc: "2026-10-04T02:00:00Z",
+    size: 1000,
+    hasAttachments: false,
+    isRead: false,
+    isFlagged: false,
+    snippet: "",
+    accountEmail: "a@example.com",
+    accountName: "测试账号",
+    accountColor: "#3366ff",
+    folderPath: "INBOX",
+    groupResults: [],
+    ...overrides,
+  };
+}
+
+describe("邮件多选与批量操作", () => {
+  const mail = (id: number) => menuMessage({ id, uid: id, subject: "多选测试" + id });
+  const row = (id: number) => document.querySelectorAll<HTMLElement>(".inbox-row")[id - 1];
+  const pick = (id: number) => fireEvent.click(row(id), { ctrlKey: true });
+  function batch(label: string) {
+    fireEvent.contextMenu(document.querySelector<HTMLElement>(".inbox-row-selected")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: label }));
+  }
+  async function setup(count = 4) {
+    const items = Array.from({ length: count }, (_, i) => mail(i + 1));
+    vi.mocked(api.listInboxMessages).mockResolvedValue({ items, offset: 0, limit: 200, total: count });
+    vi.mocked(api.setMessageRead).mockResolvedValue(undefined);
+    vi.mocked(api.setMessageFlagged).mockResolvedValue({ changed: true, synced: true });
+    vi.mocked(api.previewDeleteMessage).mockImplementation(async (id) =>
+      ({ permanent: id === 3, targetFolder: id === 3 ? null : "Trash" }));
+    vi.mocked(api.deleteMessage).mockResolvedValue(undefined);
+    render(<InboxPanel />);
+    await screen.findByText("多选测试1");
+  }
+
+  it("第二栏底部只显示数量和取消选择，五项批量操作只出现在右键菜单", async () => {
+    await setup();
+    pick(1);
+    pick(3);
+    const footer = screen.getByRole("group", { name: "批量操作" });
+    expect(footer).toBe(document.querySelector(".inbox-main > .inbox-scroll + .mail-selection"));
+    expect(within(footer).getByText("已选 2 封")).toBeTruthy();
+    const cancel = within(footer).getByRole("button", { name: "取消选择" });
+    expect(within(footer).getAllByRole("button")).toEqual([cancel]);
+    fireEvent.contextMenu(row(3));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "标为已读", "标为未读", "加星标", "取消星标", "删除",
+    ]);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("group", { name: "批量操作" })).toBeNull();
+    expect(document.querySelectorAll(".inbox-row-selected")).toHaveLength(0);
+  });
+
+  it("Ctrl 增减，Shift 反向选区，Ctrl+Shift 追加，Esc 清空，全程不打开邮件", async () => {
+    await setup(40);
+    pick(1);
+    pick(4);
+    pick(1);
+    expect(row(1).getAttribute("aria-pressed")).toBe("false");
+    pick(40);
+    fireEvent.click(row(37), { shiftKey: true });
+    expect(screen.getByText("已选 4 封")).toBeTruthy();
+    expect(row(4).getAttribute("aria-pressed")).toBe("false");
+    pick(1);
+    fireEvent.click(row(3), { ctrlKey: true, shiftKey: true });
+    expect(screen.getByText("已选 7 封")).toBeTruthy();
+    fireEvent.click(row(40), { shiftKey: true });
+    expect(screen.getByText("已选 40 封")).toBeTruthy();
+    fireEvent.keyDown(row(40), { key: "Escape" });
+    expect(document.querySelectorAll(".inbox-row-selected")).toHaveLength(0);
+    expect(api.getMessageBody).not.toHaveBeenCalled();
+    expect(api.setMessageRead).not.toHaveBeenCalled();
+  });
+
+  it("普通点击是范围起点，再次普通点击退出多选，切换邮箱清空", async () => {
+    await setup();
+    vi.mocked(api.getMessageBody).mockRejectedValue(new Error("无正文"));
+    fireEvent.click(row(2));
+    fireEvent.click(row(4), { shiftKey: true });
+    expect(screen.getByText("已选 3 封")).toBeTruthy();
+    fireEvent.click(row(3));
+    expect(document.querySelectorAll(".inbox-row-selected")).toHaveLength(1);
+    expect(api.setMessageRead).toHaveBeenCalledTimes(2);
+    pick(1);
+    fireEvent.click(await screen.findByRole("button", { name: /测试账号/ }));
+    await waitFor(() => expect(document.querySelectorAll(".inbox-row-selected")).toHaveLength(0));
+  });
+
+  it.each([["标为已读", true], ["标为未读", false]] as const)("只对所选项%s", async (label, value) => {
+    await setup();
+    pick(1);
+    pick(3);
+    batch(label);
+    await screen.findByText("已处理 2 封邮件");
+    expect(vi.mocked(api.setMessageRead).mock.calls).toEqual([[1, value], [3, value]]);
+    expect(row(1).dataset.read).toBe(String(value));
+    expect(row(2).dataset.read).toBe("false");
+  });
+
+  it("右键加星，部分失败时仅保留失败项，再取消星标", async () => {
+    await setup();
+    pick(1);
+    pick(3);
+    vi.mocked(api.setMessageFlagged).mockRejectedValueOnce(new Error("暂不可用"));
+    fireEvent.contextMenu(row(3));
+    fireEvent.click(screen.getByRole("menuitem", { name: "加星标" }));
+    await screen.findByText(/1 封失败/);
+    expect(vi.mocked(api.setMessageFlagged).mock.calls).toEqual([[1, true], [3, true]]);
+    expect(row(1).getAttribute("aria-pressed")).toBe("true");
+    expect(row(3).getAttribute("aria-pressed")).toBe("false");
+    pick(3);
+    batch("取消星标");
+    await screen.findByText("已处理 2 封邮件");
+    expect(vi.mocked(api.setMessageFlagged).mock.calls.slice(-2)).toEqual([[1, false], [3, false]]);
+  });
+
+  it("区分移入回收站与彻底删除，取消不执行，确认后按预览逐封删除", async () => {
+    await setup();
+    pick(1);
+    pick(3);
+    batch("删除");
+    await screen.findByText("1 封将移到「已删除」。");
+    expect(screen.getByText("1 封将在服务器上彻底删除，无法恢复。")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("取消"));
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+    batch("删除");
+    fireEvent.click(await screen.findByText("确认删除（含彻底删除）"));
+    await screen.findByText("已处理 2 封邮件");
+    expect(vi.mocked(api.deleteMessage).mock.calls).toEqual([[1, false], [3, true]]);
+    expect(screen.queryByText("多选测试1")).toBeNull();
+    expect(screen.getByText("多选测试2")).toBeTruthy();
+  });
+
+  it("普通删除也要确认，预览任何一封失败时不能删除", async () => {
+    await setup();
+    pick(1);
+    pick(2);
+    batch("删除");
+    await screen.findByText("2 封将移到「已删除」。");
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("取消"));
+    vi.mocked(api.previewDeleteMessage).mockRejectedValueOnce(new Error("失败"));
+    batch("删除");
+    await screen.findByText(/未删除任何邮件/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("检查删除方式时切换邮箱，过期的确认框不能再出现", async () => {
+    await setup();
+    let finish!: () => void;
+    vi.mocked(api.previewDeleteMessage).mockImplementationOnce(() =>
+      new Promise((resolve) => { finish = () => resolve({ permanent: true, targetFolder: null }); }));
+    pick(1);
+    pick(2);
+    batch("删除");
+    fireEvent.click(screen.getByRole("button", { name: /测试账号/ }));
+    await act(async () => finish());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.previewDeleteMessage).toHaveBeenCalledTimes(1);
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("部分删除失败只保留失败项，重试需要再次确认", async () => {
+    await setup();
+    vi.mocked(api.deleteMessage).mockRejectedValueOnce(new Error("暂时离线"));
+    pick(1);
+    pick(2);
+    batch("删除");
+    fireEvent.click(await screen.findByText("确认删除"));
+    await screen.findByText(/1 封失败/);
+    expect(screen.getByText("已选 1 封")).toBeTruthy();
+    expect(screen.queryByText("多选测试2")).toBeNull();
+    batch("删除");
+    await screen.findByText("1 封将移到「已删除」。");
+    expect(api.deleteMessage).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByText("确认删除"));
+    await screen.findByText("已处理 1 封邮件");
+    expect(vi.mocked(api.deleteMessage).mock.calls).toEqual([[1, false], [2, false], [1, false]]);
+  });
+
+  it("在搜索结果上按显示顺序选中，并保留搜索条件", async () => {
+    await setup();
+    vi.mocked(api.searchMessages).mockResolvedValue({
+      items: [88, 62, 73].map((id) => ({ message: mail(id), snippet: [] })),
+      offset: 0, limit: 200, total: 3, deepSynced: false, deepError: null,
+    });
+    const input = screen.getByLabelText("搜索邮件");
+    fireEvent.change(input, { target: { value: "关键词" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText("多选测试88");
+    pick(1);
+    fireEvent.click(row(3), { shiftKey: true });
+    batch("标为已读");
+    await screen.findByText("已处理 3 封邮件");
+    expect(vi.mocked(api.setMessageRead).mock.calls).toEqual([[88, true], [62, true], [73, true]]);
+    expect(api.searchMessages).toHaveBeenLastCalledWith(expect.objectContaining({ raw: "关键词" }));
+  });
+
+  it("会话只选展开的子邮件，收起后清掉隐藏项", async () => {
+    await setup();
+    vi.mocked(api.listInboxThreads).mockResolvedValue({
+      items: [{ accountId: 1, threadKey: "t42", messageCount: 2, unreadCount: 2, latest: mail(1) }],
+      total: 1, offset: 0, limit: 200,
+    });
+    vi.mocked(api.listThreadMessages).mockResolvedValue([mail(1), mail(2)]);
+    fireEvent.click(screen.getByRole("button", { name: "按会话聚合" }));
+    const header = await screen.findByRole("button", { name: "张三 共 2 封" });
+    fireEvent.click(header);
+    await screen.findByText("多选测试2");
+    pick(2);
+    fireEvent.keyDown(row(3), { key: " ", shiftKey: true });
+    expect(screen.getByText("已选 2 封")).toBeTruthy();
+    fireEvent.click(header);
+    expect(screen.queryByText("已选 2 封")).toBeNull();
+  });
+});
+
 describe("收件箱右键按组修改", () => {
   const GROUPS: LabelGroup[] = [
     {
@@ -1199,31 +1434,6 @@ describe("收件箱右键按组修改", () => {
       labels: [],
     },
   ];
-
-  function menuMessage(overrides: Partial<InboxMessage> = {}): InboxMessage {
-    return {
-      id: 42,
-      accountId: 1,
-      folderId: 10,
-      uid: 42,
-      threadKey: "t42",
-      subject: "账单邮件",
-      fromName: "张三",
-      fromAddr: "z@example.com",
-      dateUtc: "2026-10-04T02:00:00Z",
-      size: 1000,
-      hasAttachments: false,
-      isRead: false,
-      isFlagged: false,
-      snippet: "",
-      accountEmail: "a@example.com",
-      accountName: "测试账号",
-      accountColor: "#3366ff",
-      folderPath: "INBOX",
-      groupResults: [],
-      ...overrides,
-    };
-  }
 
   function prepareMenu() {
     vi.mocked(api.listLabelGroups).mockResolvedValue(GROUPS);

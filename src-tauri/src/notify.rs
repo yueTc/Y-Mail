@@ -54,12 +54,12 @@ pub const CLASSIFICATION_UPDATED_EVENT: &str = "inbox:classification-updated";
 #[cfg(windows)]
 const DEFAULT_NOTIFICATION_NAME: &str = "Y-Mail";
 
-/// 通知图标位使用透明占位图，随版本换文件名，避免系统继续拿旧路径的应用图标缓存。
+/// 通知图标随版本换文件名，避免 Windows 继续拿旧路径的图标缓存。
 #[cfg(windows)]
-const NOTIFICATION_ICON_FILE_NAME: &str = concat!("notification-blank-", env!("CARGO_PKG_VERSION"), "-3.png");
-/// 透明占位图；只用于通知身份登记，不显示应用图标。
+const NOTIFICATION_ICON_FILE_NAME: &str = concat!("notification-icon-", env!("CARGO_PKG_VERSION"), "-4.png");
+/// 打包进程序的图标；运行时写到固定数据目录后再交给系统通知。
 #[cfg(windows)]
-const NOTIFICATION_ICON_BYTES: &[u8] = include_bytes!("../icons/notification-blank-48.png");
+const NOTIFICATION_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
 
 /// 随事件发给界面的一条新邮件摘要。
 #[derive(Debug, Clone, Serialize)]
@@ -549,6 +549,8 @@ fn show_windows_toast(
     message_id: i64,
     finding: Option<VerificationFinding>,
 ) {
+    // 普通邮件和验证码共用左侧大图标，左上角小图标由系统登记提供。
+    let toast = with_notification_icon(app, toast);
     let app = app.clone();
     let toast = toast.on_activated(move |action| {
         tracing::info!(message_id, action = ?action, "收到系统通知点击");
@@ -591,7 +593,7 @@ fn notification_display_name(product_name: Option<&str>) -> String {
     }
 }
 
-/// 把透明占位图写到固定应用数据目录；通知中心稍后还会读取这个路径，不能放临时目录。
+/// 把内置图标写到固定应用数据目录；通知中心稍后还会读取这个路径，不能放临时目录。
 #[cfg(windows)]
 fn ensure_notification_icon_in(dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir)
@@ -607,7 +609,7 @@ fn ensure_notification_icon_in(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 当前用户固定应用数据目录里的透明通知占位图；启动和每次弹通知时都可安全重写。
+/// 当前用户固定应用数据目录里的通知图标；启动和每次弹通知时都可安全重写。
 #[cfg(windows)]
 fn notification_icon_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -615,6 +617,34 @@ fn notification_icon_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|error| format!("读不到应用数据目录，无法放置通知图标：{error}"))?;
     ensure_notification_icon_in(&dir)
+}
+
+/// 通知库把图片路径直接拼进 `file:///`，所以这里先把 Windows 反斜杠转成 URI 分隔符。
+#[cfg(windows)]
+fn toast_image_uri_path(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().replace('\\', "/"))
+}
+
+/// 明确给 Toast 设置应用图标；系统默认图标只按应用编号兜底，常常是空白方格。
+#[cfg(windows)]
+fn with_notification_icon(
+    app: &AppHandle,
+    toast: tauri_winrt_notification::Toast,
+) -> tauri_winrt_notification::Toast {
+    match notification_icon_path(app) {
+        Ok(path) => {
+            let uri_path = toast_image_uri_path(&path);
+            toast.icon(
+                &uri_path,
+                tauri_winrt_notification::IconCrop::Square,
+                DEFAULT_NOTIFICATION_NAME,
+            )
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "通知图标准备失败，继续使用系统默认图标");
+            toast
+        }
+    }
 }
 
 /// 生成 `System.AppUserModel.ID` 属性；Windows 靠它把开始菜单快捷方式和 Toast 认成同一个应用。
@@ -908,7 +938,7 @@ pub fn register_notification_identity(app: &AppHandle) {
     let icon_path = match notification_icon_path(app) {
         Ok(path) => Some(path),
         Err(error) => {
-            tracing::warn!(error = %error, "通知透明占位图准备失败，系统可能显示默认图标");
+            tracing::warn!(error = %error, "通知图标准备失败，系统可能显示默认图标");
             None
         }
     };
@@ -925,8 +955,8 @@ pub fn register_notification_identity(app: &AppHandle) {
             if let Some(path) = &icon_path {
                 let icon_uri = path.to_string_lossy().to_string();
                 match key.set_value("IconUri", &icon_uri) {
-                    Ok(()) => tracing::info!(path = %path.display(), "通知图标位已清空"),
-                    Err(error) => tracing::warn!(error = %error, "写通知透明占位图失败"),
+                    Ok(()) => tracing::info!(path = %path.display(), "通知应用图标已登记"),
+                    Err(error) => tracing::warn!(error = %error, "写通知应用图标失败"),
                 }
                 if let Err(error) = key.set_value("IconBackgroundColor", &"0") {
                     tracing::warn!(error = %error, "写通知图标背景色失败");
@@ -991,6 +1021,8 @@ mod tests {
     use super::{notification_display_name, DEFAULT_NOTIFICATION_NAME};
     use mail_core::NotifyNewMailWhen;
     use mail_core::VerificationFinding;
+    #[cfg(windows)]
+    use std::path::Path;
 
     #[cfg(windows)]
     #[test]
@@ -1029,18 +1061,35 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn 通知透明占位图写入固定文件并能自动修复() {
+    fn 通知图片路径转换成合法的_uri_分隔符() {
+        let path = super::toast_image_uri_path(Path::new(
+            r"C:\Users\user\AppData\Roaming\Y-Mail\notification-icon.png",
+        ));
+        assert_eq!(
+            path.to_string_lossy(),
+            "C:/Users/user/AppData/Roaming/Y-Mail/notification-icon.png"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 通知图标写入固定文件并能自动修复() {
         let dir = tempfile::tempdir().expect("临时目录");
         let icon = super::ensure_notification_icon_in(dir.path()).expect("写通知图标");
         assert_eq!(
             std::fs::read(&icon).expect("读通知图标"),
             super::NOTIFICATION_ICON_BYTES
         );
+        let image = xcap::image::load_from_memory(super::NOTIFICATION_ICON_BYTES).expect("解码图标");
+        assert!(
+            image.to_rgba8().pixels().any(|pixel| pixel[3] != 0),
+            "通知图标不能全透明"
+        );
         assert!(icon
             .file_name()
             .expect("图标文件名")
             .to_string_lossy()
-            .contains("notification-blank-"));
+            .contains(env!("CARGO_PKG_VERSION")));
 
         std::fs::write(&icon, b"broken").expect("故意破坏图标");
         let repaired = super::ensure_notification_icon_in(dir.path()).expect("修复通知图标");

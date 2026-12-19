@@ -259,14 +259,16 @@ impl MailEngine {
             };
             outcome.attempted += 1;
             match self.deliver_claimed(&outbox).await {
-                Ok(report) => {
+                Ok((report, server_saved)) => {
                     {
                         let store = lock_store(&self.store);
                         store.mark_outbox_sent(outbox.id)?;
                     }
                     outcome.sent += 1;
                     outcome.reports.push(report);
-                    self.append_to_sent(&outbox).await;
+                    if !server_saved {
+                        self.append_to_sent(&outbox).await;
+                    }
                 }
                 Err((message, retryable)) => {
                     let state = {
@@ -295,8 +297,8 @@ impl MailEngine {
         Ok(outcome)
     }
 
-    /// 投递一封已经认领的邮件；返回投递报告或（可读原因, 是否可重试）。
-    async fn deliver_claimed(&self, outbox: &StoredOutbox) -> Result<SendReport, (String, bool)> {
+    /// 返回投递报告、服务端是否已保存副本，或错误说明与能否重试。
+    async fn deliver_claimed(&self, outbox: &StoredOutbox) -> Result<(SendReport, bool), (String, bool)> {
         let (account, secret) = self.sending_credentials(outbox.account_id).await?;
         let recipients = parse_participants(&outbox.to_json)?;
         let cc = parse_participants(&outbox.cc_json)?;
@@ -308,7 +310,7 @@ impl MailEngine {
         let references =
             parse_references(&outbox.references_json).map_err(|error| (error.to_string(), false))?;
 
-        let built = build_message(&OutgoingMessage {
+        let outgoing = OutgoingMessage {
             from_name: account.display_name.clone(),
             from_address: account.email.clone(),
             to: recipients.iter().map(to_mailbox).collect(),
@@ -322,11 +324,36 @@ impl MailEngine {
             attachments,
             inline_images,
             date_unix: unix_now(),
-        })
-        .map_err(|error| (format!("邮件组装失败：{error}"), false))?;
-
+        };
         let route = resolve_route_with(&self.store, self.secrets(), account.proxy)
             .map_err(|error| (format!("选择代理失败：{error}"), false))?;
+        if crate::gmail::enabled(&account) && account.smtp.host.eq_ignore_ascii_case("smtp.gmail.com") {
+            let mut api = crate::gmail::Gmail::new(secret.clone(), route.clone());
+            match api.verify(&account.email).await {
+                Ok(_) => {
+                    let submission = mail_smtp::message::build_gmail_submission(&outgoing)
+                        .map_err(|error| (format!("邮件组装失败：{error}"), false))?;
+                    api.submit(&submission.raw)
+                        .await
+                        .map_err(|message| (message, false))?;
+                    return Ok((
+                        SendReport {
+                            accepted_recipients: submission.recipients.len(),
+                        },
+                        true,
+                    ));
+                }
+                // 未启用接口的旧项目只允许在投递前沿用原通道。已切换的账号绝不回退。
+                Err(e)
+                    if crate::gmail::disabled(&e)
+                        && matches!(
+                            self.store().get_setting(&crate::gmail::active_key(account.id.0)),
+                            Ok(None)
+                        ) => {}
+                Err(e) => return Err((e.message, false)),
+            }
+        }
+        let built = build_message(&outgoing).map_err(|error| (format!("邮件组装失败：{error}"), false))?;
         let request = SendRequest {
             host: account.smtp.host.clone(),
             port: account.smtp.port,
@@ -339,7 +366,7 @@ impl MailEngine {
             raw: built.raw.clone(),
         };
         match mail_smtp::send(&request, route.as_ref()).await {
-            Ok(report) => Ok(report),
+            Ok(report) => Ok((report, false)),
             Err(error) => {
                 let retryable = error.kind.is_retryable();
                 // 认证失败属于需要用户处理的问题，不算临时网络错误。

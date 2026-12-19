@@ -248,6 +248,12 @@ impl MailEngine {
                 "这封邮件缺少文件夹信息，无法读取正文".to_string(),
             ));
         }
+        if let Some((mut gmail, id)) = self
+            .gmail_for_message(location.account_id, location.message_id)
+            .await?
+        {
+            return Ok(gmail.raw(&id).await?);
+        }
         let mut client = self.connect_client(location.account_id).await?;
         let outcome = async {
             client.select(&location.folder_path).await?;
@@ -271,19 +277,7 @@ impl MailEngine {
                 "这封邮件缺少文件夹信息，无法下载附件".to_string(),
             ));
         }
-        let mut client = self.connect_client(location.account_id).await?;
-        let raw = async {
-            client.select(&location.folder_path).await?;
-            Ok::<Vec<u8>, EngineError>(client.fetch_body_raw(location.uid).await?)
-        }
-        .await;
-        let raw = match raw {
-            Ok(raw) => {
-                client.logout().await;
-                raw
-            }
-            Err(error) => return Err(error),
-        };
+        let raw = self.fetch_raw(location).await?;
 
         let bytes = attachment_content(&raw, attachment.part_index)
             .map_err(|error| EngineError::BadRequest(format!("这封邮件里找不到该附件：{error}")))?;

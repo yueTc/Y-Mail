@@ -13,6 +13,7 @@ pub mod contacts;
 pub mod download;
 pub mod engine;
 pub mod folder_ops;
+mod gmail;
 pub mod inbox;
 pub mod mcp;
 pub mod oauth;

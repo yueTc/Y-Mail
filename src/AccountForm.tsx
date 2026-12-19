@@ -762,6 +762,7 @@ export default function AccountForm({
           </details>
           {form.oauthProvider === "gmail" && (
             <p className="hint">
+              {t("谷歌邮箱优先通过 443 端口收发邮件，需要在对应的谷歌云项目中启用 Gmail API。")}
               {t("谷歌授权会自动使用本机保险箱中已配置的配套应用密钥，无需重复填写。使用其他客户端编号时，可在高级设置填写对应密钥；密钥只存保险箱、不回显。")}
             </p>
           )}
