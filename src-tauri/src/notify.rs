@@ -549,8 +549,7 @@ fn show_windows_toast(
     message_id: i64,
     finding: Option<VerificationFinding>,
 ) {
-    // 普通邮件和验证码共用左侧大图标，左上角小图标由系统登记提供。
-    let toast = with_notification_icon(app, toast);
+    // 仅保留系统登记的标题栏小图标，普通邮件和验证码正文都不附加图片。
     let app = app.clone();
     let toast = toast.on_activated(move |action| {
         tracing::info!(message_id, action = ?action, "收到系统通知点击");
@@ -609,7 +608,7 @@ fn ensure_notification_icon_in(dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 当前用户固定应用数据目录里的通知图标；启动和每次弹通知时都可安全重写。
+/// 当前用户固定应用数据目录里的通知图标；启动登记时检查并修复。
 #[cfg(windows)]
 fn notification_icon_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
@@ -617,34 +616,6 @@ fn notification_icon_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|error| format!("读不到应用数据目录，无法放置通知图标：{error}"))?;
     ensure_notification_icon_in(&dir)
-}
-
-/// 通知库把图片路径直接拼进 `file:///`，所以这里先把 Windows 反斜杠转成 URI 分隔符。
-#[cfg(windows)]
-fn toast_image_uri_path(path: &Path) -> PathBuf {
-    PathBuf::from(path.to_string_lossy().replace('\\', "/"))
-}
-
-/// 明确给 Toast 设置应用图标；系统默认图标只按应用编号兜底，常常是空白方格。
-#[cfg(windows)]
-fn with_notification_icon(
-    app: &AppHandle,
-    toast: tauri_winrt_notification::Toast,
-) -> tauri_winrt_notification::Toast {
-    match notification_icon_path(app) {
-        Ok(path) => {
-            let uri_path = toast_image_uri_path(&path);
-            toast.icon(
-                &uri_path,
-                tauri_winrt_notification::IconCrop::Square,
-                DEFAULT_NOTIFICATION_NAME,
-            )
-        }
-        Err(error) => {
-            tracing::warn!(error = %error, "通知图标准备失败，继续使用系统默认图标");
-            toast
-        }
-    }
 }
 
 /// 生成 `System.AppUserModel.ID` 属性；Windows 靠它把开始菜单快捷方式和 Toast 认成同一个应用。
@@ -1021,8 +992,6 @@ mod tests {
     use super::{notification_display_name, DEFAULT_NOTIFICATION_NAME};
     use mail_core::NotifyNewMailWhen;
     use mail_core::VerificationFinding;
-    #[cfg(windows)]
-    use std::path::Path;
 
     #[cfg(windows)]
     #[test]
@@ -1057,18 +1026,6 @@ mod tests {
         assert!(link
             .target_id_list
             .is_some_and(|id_list| { id_list.id_list_size > 2 && id_list.as_bytes().ends_with(&[0, 0]) }));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn 通知图片路径转换成合法的_uri_分隔符() {
-        let path = super::toast_image_uri_path(Path::new(
-            r"C:\Users\user\AppData\Roaming\Y-Mail\notification-icon.png",
-        ));
-        assert_eq!(
-            path.to_string_lossy(),
-            "C:/Users/user/AppData/Roaming/Y-Mail/notification-icon.png"
-        );
     }
 
     #[cfg(windows)]

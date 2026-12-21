@@ -26,7 +26,7 @@ _163, QQ, WeCom, Gmail, Outlook — all in one inbox_
 
 ---
 
-> Current version `0.4.12`. Product name `Y-Mail`, bundle identifier `com.ymail.desktop`.
+> Current version `0.4.13`. Product name `Y-Mail`, bundle identifier `com.ymail.desktop`.
 >
 > Quit Y-Mail and back up your mail data folder before upgrading. The first launch migrates the database to schema 20. Older versions cannot open the upgraded database.
 > Standard Gmail accounts send and receive mail through the Gmail API on port 443. If you use your own Google Cloud project, enable the Gmail API for it.
@@ -84,7 +84,7 @@ Grab the latest version from [**GitHub Releases**](https://github.com/yueTc/Y-Ma
 
 | Platform | Installer |
 |---|---|
-| **Windows 10 / 11 (x64)** | [`Y-Mail_0.4.12_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.12/Y-Mail_0.4.12_x64_en-US.msi) (MSI, recommended, ~14 MB)<br/>[`Y-Mail_0.4.12_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.12/Y-Mail_0.4.12_x64-setup.exe) (NSIS, ~10 MB) |
+| **Windows 10 / 11 (x64)** | [`Y-Mail_0.4.13_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.13/Y-Mail_0.4.13_x64_en-US.msi) (MSI, recommended, ~14 MB)<br/>[`Y-Mail_0.4.13_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.13/Y-Mail_0.4.13_x64-setup.exe) (NSIS, ~10 MB) |
 
 Only Windows x64 is published for now, in two flavours (MSI and NSIS — either one works); other platforms are not available yet.
 
