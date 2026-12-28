@@ -27,7 +27,7 @@ type AppTitleBarProps = {
 /** 应用品牌：沿用安装包图标，不再另画一套标志。 */
 export function AppBrand() {
   return (
-    <div className="app-brand" data-tauri-drag-region>
+    <div className="app-brand">
       <img className="app-brand-icon" src={appIcon} alt="" width={24} height={24} />
       <span className="app-brand-name">Y-Mail</span>
     </div>
@@ -103,7 +103,7 @@ function WindowControls() {
 
 /**
  * 应用自己的窗口栏。系统标题栏关闭后，这里负责拖动和窗口按钮；
- * 操作按钮仍保持普通点击语义，不参与拖动。
+ * 操作按钮仍保持普通点击语义，不参与拖动。双击最大化由拖动区域处理。
  */
 export default function AppTitleBar({
   leading,
@@ -130,22 +130,13 @@ export default function AppTitleBar({
     return () => observer?.disconnect();
   }, []);
 
-  const toggleMaximize = (event: ReactMouseEvent<HTMLElement>) => {
-    if (!isTauri()) return;
-    if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea")) {
-      return;
-    }
-    void getCurrentWindow().toggleMaximize();
-  };
-
   return (
     <header
       className={className ? `app-titlebar ${className}` : "app-titlebar"}
-      onDoubleClick={toggleMaximize}
+      data-tauri-drag-region="deep"
     >
       <div
         className="app-titlebar-leading"
-        data-tauri-drag-region
         style={leadingWidth === undefined ? undefined : { width: leadingWidth }}
       >
         {leading}
@@ -153,7 +144,6 @@ export default function AppTitleBar({
       {center !== undefined && (
         <div
           className={centerOverlay ? "app-titlebar-center is-overlay" : "app-titlebar-center"}
-          data-tauri-drag-region
           style={{
             width: centerWidth,
             left: centerOverlay ? centerInsetStart : undefined,
@@ -163,7 +153,7 @@ export default function AppTitleBar({
           {center}
         </div>
       )}
-      <div className="app-titlebar-drag" data-tauri-drag-region aria-hidden="true" />
+      <div className="app-titlebar-drag" aria-hidden="true" />
       <div ref={actionsRef} className="app-titlebar-actions" onMouseDown={windowAction}>
         {actions}
         <WindowControls />
