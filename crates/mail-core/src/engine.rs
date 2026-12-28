@@ -21,7 +21,7 @@ use crate::settings_sync::SettingsSyncLive;
 use crate::sync::{SyncConfig, SyncService};
 use crate::sync_settings::GitHubLoginRegistry;
 
-/// Windows 凭据管理器里，本应用使用的服务名。
+/// 系统凭据库（Windows 凭据管理器 / Linux Secret Service）里，本应用使用的服务名。
 pub const KEYRING_SERVICE: &str = "com.ymail.desktop";
 
 /// 引擎初始化的结果摘要，供外壳显示与日志记录。

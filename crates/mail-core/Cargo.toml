@@ -38,3 +38,10 @@ tokio = { workspace = true, features = ["sync", "rt", "rt-multi-thread", "macros
 tempfile.workspace = true
 base64.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+# 系统保险箱按平台选后端：Windows 凭据管理器，Linux Secret Service。
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["sync-secret-service"] }

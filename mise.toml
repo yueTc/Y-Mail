@@ -1,0 +1,72 @@
+# Y-Mail 开发环境（mise）：只固定 Node，Rust 版本交给 rust-toolchain.toml。
+# 任务：mise run setup / check / build / dev。
+# 先编 MCP 附属程序：src-tauri 把它列为 externalBin，缺了连 cargo check 都会失败。
+
+[tools]
+node = "24"
+
+[tasks.status]
+description = "查看当前工具版本"
+run = "node --version && npm --version && cargo --version && rustc --version"
+
+[tasks.setup]
+description = "安装前端依赖，并生成调试版 MCP 附属程序"
+run = [
+  "npm ci",
+  "node scripts/build-mcp-sidecar.mjs --debug",
+]
+
+[tasks."web:install"]
+description = "按 package-lock.json 安装前端依赖"
+run = "npm ci"
+
+[tasks."web:build"]
+description = "类型检查并构建前端"
+run = "npm run build"
+
+[tasks."web:test"]
+description = "运行前端测试"
+run = "npm test"
+
+[tasks."mcp:debug"]
+description = "生成调试版 MCP 附属程序（Rust 检查与测试的前置条件）"
+run = "node scripts/build-mcp-sidecar.mjs --debug"
+
+[tasks."mcp:release"]
+description = "生成发布版 MCP 附属程序（桌面构建的前置条件）"
+run = "node scripts/build-mcp-sidecar.mjs"
+
+[tasks.fmt]
+description = "检查 Rust 格式"
+run = "cargo fmt --all --check"
+
+[tasks.clippy]
+description = "Rust 静态检查（警告视为错误）"
+depends = ["mcp:debug"]
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.test]
+description = "运行全部 Rust 测试"
+depends = ["mcp:debug"]
+run = "cargo test --workspace"
+
+[tasks.check]
+description = "一次跑完 CI 的全部检查（需先 mise run setup）"
+depends = ["mcp:debug"]
+run = [
+  "cargo fmt --all --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+  "npm run build",
+  "npm test",
+]
+
+[tasks.build]
+description = "构建桌面可执行文件（Linux 上不产安装包）"
+depends = ["mcp:release"]
+run = "npm run tauri build -- --no-bundle"
+
+[tasks.dev]
+description = "开发模式启动（需要图形界面）"
+depends = ["mcp:debug"]
+run = "npm run tauri dev"
