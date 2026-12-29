@@ -76,13 +76,24 @@ body {
   min-height: 100vh;
   background: var(--app-background);
   color: var(--text);
+  -webkit-user-select: none;
   user-select: none;
 }
 
+/* 界面控件防误选，邮件内容、附件链接和配置仍要能手动复制。 */
 input,
 textarea,
 select,
-[contenteditable]:not([contenteditable="false"]) {
+[contenteditable]:not([contenteditable="false"]),
+pre,
+code,
+.path,
+.reader-subject,
+.reader-meta,
+.reader-summary p,
+.attachment-info,
+.rte-attachment-name {
+  -webkit-user-select: text;
   user-select: text;
 }
 
