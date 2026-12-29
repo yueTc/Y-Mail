@@ -76,6 +76,14 @@ body {
   min-height: 100vh;
   background: var(--app-background);
   color: var(--text);
+  user-select: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable]:not([contenteditable="false"]) {
+  user-select: text;
 }
 
 /*
