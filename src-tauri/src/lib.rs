@@ -47,11 +47,7 @@ pub fn run() {
         // 更新装完后要重启应用；进程控制单独一个插件，只开重启/退出这两个能力。
         .plugin(tauri_plugin_process::init())
         // 开机启动：写进启动项的那条命令会带 --autostart，程序据此静默进托盘。
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .arg("--autostart")
-                .build(),
-        )
+        .plugin(tauri_plugin_autostart::Builder::new().arg("--autostart").build())
         .invoke_handler(tauri::generate_handler![
             commands::get_computer_name,
             commands::get_app_settings,
@@ -223,8 +219,7 @@ pub fn run() {
             let logging = Logging::init(data_dir.join("logs"));
 
             // 4) 引擎：建目录、开库、跑迁移。
-            let engine = MailEngine::initialize(&data_dir)
-            .map_err(|err| {
+            let engine = MailEngine::initialize(&data_dir).map_err(|err| {
                 let message = format!("初始化引擎失败（数据目录 {}）：{err}", data_dir.display());
                 tracing::error!(error = %message, "应用初始化失败，启动中止");
                 message
@@ -285,9 +280,8 @@ pub fn run() {
             let notify_ai_enabled = Arc::new(AtomicBool::new(settings.notify_ai_enabled));
             let notify_new_mail_when = Arc::new(AtomicU8::new(settings.notify_new_mail_when.code()));
             let classify_enabled = Arc::new(AtomicBool::new(settings.classify_enabled));
-            let classify_confidence_percent = Arc::new(AtomicU8::new(
-                settings.normalized_classify_confidence_percent(),
-            ));
+            let classify_confidence_percent =
+                Arc::new(AtomicU8::new(settings.normalized_classify_confidence_percent()));
             app.manage(AppState::new(
                 engine,
                 logging,
