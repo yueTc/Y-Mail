@@ -38,7 +38,7 @@ _163, QQ, WeCom, Gmail, Outlook — all in one inbox_
 - **Chinese and Western mailboxes in one place** — 163 / QQ / WeCom sign in with an app password, Gmail / Outlook use OAuth2 (PKCE + loopback callback), and everything merges into a single view
 - **Proxies you can set per account** — account-level > global custom > follow system > direct, and an AI provider can point at its own proxy on top of that
 - **Search that handles Chinese properly** — a local SQLite FTS5 index with substring matching for Chinese, plus `from:` / `has:attachment` / `is:unread` / `before:`
-- **Safe reading by default** — HTML is allowlist-sanitized and rendered in a sandbox, remote images are blocked, and secrets only ever go to Windows Credential Manager
+- **Safe reading by default** — HTML is allowlist-sanitized and rendered in a sandbox, remote images are blocked, and secrets only ever go to the system keychain (Windows Credential Manager / Linux Secret Service)
 - **AI and MCP are off by default** — every AI call first names the target domain / model / whether it is local and only sends once you confirm, with a one-click kill switch; MCP is read-only by default over local stdio and listens on no port; both leave a local audit trail
 - **Multi-dimensional classification** — label groups: one group per judgement dimension, and a message gets one result in every enabled group without them overwriting each other
 - **Desktop integration and signed updates** — tray residency, single instance, silent launch at startup, a data directory you choose; **Settings → About** checks for updates and installs a signed package in place, then restarts into the new build
@@ -49,7 +49,7 @@ Most mail clients make you trade these things off. Y-Mail answers them different
 
 | Concern | The usual trade-off | Y-Mail |
 |---|---|---|
-| Where your mail lives | Many clients sync through a third-party cloud service; another device means signing into that service | Mail comes straight from your own provider to your machine, with no Y-Mail cloud in between; secrets only ever go to Windows Credential Manager, no account to create, no telemetry |
+| Where your mail lives | Many clients sync through a third-party cloud service; another device means signing into that service | Mail comes straight from your own provider to your machine, with no Y-Mail cloud in between; secrets only ever go to the system keychain, no account to create, no telemetry |
 | What it costs | Many clients are subscription-based, or cap features and accounts in the free tier | MIT licensed; features are not put behind a paywall |
 | Chinese mailboxes | App-password quirks and folder oddities at 163 / QQ / WeCom are often basic or need extra setup | 163 / QQ / WeCom use app passwords, Gmail / Outlook use OAuth2 — one UI, one inbox |
 | Networks | Many clients offer only a single global proxy switch | Proxies are per account: account-level > global custom > follow system > direct, and an AI provider can point at its own proxy too |
@@ -86,12 +86,13 @@ Grab the latest version from [**GitHub Releases**](https://github.com/yueTc/Y-Ma
 |---|---|
 | **Windows 10 / 11 (x64)** | [`Y-Mail_0.4.13_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.13/Y-Mail_0.4.13_x64_en-US.msi) (MSI, recommended, ~14 MB)<br/>[`Y-Mail_0.4.13_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.13/Y-Mail_0.4.13_x64-setup.exe) (NSIS, ~10 MB) |
 
-Only Windows x64 is published for now, in two flavours (MSI and NSIS — either one works); other platforms are not available yet.
+Only Windows x64 installers are published for now, in two flavours (MSI and NSIS — either one works). Linux is currently built from source; see [Linux build prerequisites](#linux-build-prerequisites).
 
 ### Requirements
 
-- Windows 10 / 11 (x64) with the WebView2 runtime
-- MSVC build tools (the `x86_64-pc-windows-msvc` target)
+- Windows 10 / 11 (x64) or Linux (x64, X11 / Wayland)
+- Windows: the WebView2 runtime; Linux: WebKitGTK 4.1 and a working Secret Service provider (see below)
+- Windows builds: MSVC build tools (the `x86_64-pc-windows-msvc` target)
 - Building from source additionally needs: Node.js 24+ and npm 11+, plus Rust stable (`rust-toolchain.toml` pins the channel and components, and `rustup` installs them on demand)
 
 ### Build from source
@@ -105,6 +106,55 @@ npm run tauri dev           # or: run the desktop app in development mode
 
 > `npm run tauri build` also produces the updater artifacts, so it expects the Tauri signing key in `TAURI_SIGNING_PRIVATE_KEY`. Without it the build stops with “A public key has been found, but no private key”. For a local build you do not intend to publish, add `--no-sign` to skip signing.
 
+### Linux build prerequisites
+
+Linux is currently verified for building from source and running the binary directly; no deb / rpm / AppImage packaging yet.
+
+On Ubuntu or Debian, install the build tools and system libraries first.
+
+```bash
+sudo apt update
+sudo apt install -y build-essential pkg-config libclang-dev \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
+  libayatana-appindicator3-dev libxdo-dev libssl-dev \
+  libdbus-1-dev libxcb1-dev
+```
+
+Screen capture also requires the PipeWire development files. Ubuntu 22.04 ships 0.3.48, which fails to compile `libspa`.
+If your package repository offers 1.0.5 or later, run both commands below. Otherwise, build and install a newer PipeWire from source and run only the second command to check the version.
+
+```bash
+sudo apt install -y libpipewire-0.3-dev
+pkg-config --modversion libpipewire-0.3
+```
+
+- `mise run setup` needs `pkg-config` and `libdbus-1-dev` to build the sidecar with system keychain support.
+- When building the screen capture dependencies, `bindgen` uses `libclang` to read the headers. If you see `Unable to find libclang`, check that `libclang-dev` is installed.
+
+At least one Secret Service provider must be running:
+
+- GNOME: `gnome-keyring` (the Ubuntu default)
+- KDE Plasma: KWallet
+- Other desktops: KeePassXC with Secret Service integration, and similar
+
+Run `busctl --user list | grep org.freedesktop.secrets` to check. Without a provider, saving credentials fails with a clear “credential store operation failed” error; it does not fall back to plaintext or an in-memory fake vault. On Linux, credentials passed between the app and the Secret Service are encrypted in transit with `crypto-rust`; Windows still uses Credential Manager.
+
+Build with mise:
+
+```bash
+mise install
+mise run setup     # npm ci + debug MCP sidecar
+mise run check     # formatting, lint, Rust tests, frontend build and tests
+mise run build     # produces target/release/ymail, no installer
+```
+
+Verified build combinations (2026-12-29):
+
+| System | Desktop | PipeWire | Toolchain | Result |
+|---|---|---|---|---|
+| Ubuntu 22.04 x86_64 | X11 + Openbox | 1.0.5 | Node 24 / Rust stable | `mise run setup`, `check`, `build`, and desktop launch pass |
+| Arch Linux x86_64 | X11 (Xvfb + Openbox) | 1.6.12 | Node 24 / Rust 1.101.0 | `mise run setup`, `check`, `build`, and desktop launch pass |
+
 ## Getting started
 
 1. The first launch shows a wizard asking where to keep your mail data: use the default location, or pick a folder yourself (a restart applies it).
@@ -115,7 +165,7 @@ npm run tauri dev           # or: run the desktop app in development mode
 
 ## Privacy
 
-- Secrets go only to Windows Credential Manager; no plaintext in the database, logs or error reports.
+- Secrets go only to the system keychain (Windows Credential Manager / Linux Secret Service); no plaintext in the database, logs or error reports.
 - Syncing, searching, reading and attachments all happen locally; the app has no telemetry and reports nothing.
 - Remote images in HTML mail are blocked by default and loaded only when allowed for that message.
 - AI / translation are off by default and authorized per use; model output is rendered as plain text only.

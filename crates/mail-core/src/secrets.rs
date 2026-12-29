@@ -47,7 +47,7 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), SecretStoreError>;
 }
 
-/// 基于系统凭据管理器的实现（Windows 走「凭据管理器」）。
+/// 基于系统凭据管理器的实现（Windows 凭据管理器 / Linux Secret Service）。
 pub struct KeyringSecretStore {
     service: String,
 }
