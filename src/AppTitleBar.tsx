@@ -6,6 +6,34 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import appIcon from "../src-tauri/icons/128x128.png";
 import { t } from "./i18n";
 
+/** 鼠标移动超过这个距离才算拖动，避免把双击吃成拖拽。 */
+const DRAG_START_DISTANCE = 4;
+
+/** 这些元素有自己的点击或输入语义，不参与窗口拖动和双击最大化。 */
+const INTERACTIVE_SELECTOR = [
+  "button",
+  "a",
+  "input",
+  "select",
+  "textarea",
+  "label",
+  "summary",
+  "[contenteditable='true']",
+  "[role='button']",
+  "[role='link']",
+  "[role='menuitem']",
+  "[role='tab']",
+  "[role='checkbox']",
+  "[role='radio']",
+  "[role='switch']",
+  "[role='option']",
+  "[tabindex]:not([tabindex='-1'])",
+].join(", ");
+
+function isInteractive(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(INTERACTIVE_SELECTOR) !== null;
+}
+
 type AppTitleBarProps = {
   /** 左侧固定区域，例如品牌或返回按钮。 */
   leading: ReactNode;
@@ -28,7 +56,14 @@ type AppTitleBarProps = {
 export function AppBrand() {
   return (
     <div className="app-brand">
-      <img className="app-brand-icon" src={appIcon} alt="" width={24} height={24} />
+      <img
+        className="app-brand-icon"
+        src={appIcon}
+        alt=""
+        width={24}
+        height={24}
+        draggable={false}
+      />
       <span className="app-brand-name">Y-Mail</span>
     </div>
   );
@@ -103,7 +138,12 @@ function WindowControls() {
 
 /**
  * 应用自己的窗口栏。系统标题栏关闭后，这里负责拖动和窗口按钮；
- * 操作按钮仍保持普通点击语义，不参与拖动。双击最大化由拖动区域处理。
+ * 操作按钮仍保持普通点击语义，不参与拖动。
+ *
+ * 拖动和双击都由这里自己处理，不再交给 Tauri 的拖动区域：Tauri 在第一次
+ * 按下时就会开始原生窗口移动，X11（Openbox）下快速双击的第二次按下会被
+ * 这次移动吞掉，表现为双击最大化时灵时不灵。改成鼠标移动超过阈值才开始
+ * 拖动后，原地双击就不会触发拖动，双击事件能稳定送到这里。
  */
 export default function AppTitleBar({
   leading,
@@ -130,10 +170,53 @@ export default function AppTitleBar({
     return () => observer?.disconnect();
   }, []);
 
+  // 按下时先记位置；只有真的移动了才让系统开始拖动。
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => () => dragCleanup.current?.(), []);
+
+  const beginDrag = (event: ReactMouseEvent<HTMLElement>) => {
+    if (event.button !== 0 || !isTauri()) return;
+    if (isInteractive(event.target)) return;
+    dragCleanup.current?.();
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let started = false;
+    const onMove = (moveEvent: MouseEvent) => {
+      if (started) return;
+      if (
+        Math.abs(moveEvent.clientX - startX) < DRAG_START_DISTANCE &&
+        Math.abs(moveEvent.clientY - startY) < DRAG_START_DISTANCE
+      ) {
+        return;
+      }
+      started = true;
+      cleanup();
+      void getCurrentWindow().startDragging();
+    };
+    const onUp = () => cleanup();
+    function cleanup() {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      dragCleanup.current = null;
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    dragCleanup.current = cleanup;
+  };
+
+  const toggleMaximize = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!isTauri()) return;
+    if (isInteractive(event.target)) return;
+    void getCurrentWindow().toggleMaximize();
+  };
+
   return (
     <header
       className={className ? `app-titlebar ${className}` : "app-titlebar"}
-      data-tauri-drag-region="deep"
+      data-tauri-drag-region="false"
+      onMouseDown={beginDrag}
+      onDoubleClick={toggleMaximize}
     >
       <div
         className="app-titlebar-leading"

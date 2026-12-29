@@ -38,7 +38,7 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 - **国内国外邮箱一个界面** —— 163 / QQ / 企微走授权码，Gmail / Outlook 走 OAuth2（PKCE + 本机回环回调），跨账号合并查看
 - **代理能按账号配** —— 「账号级 > 全局自定义 > 跟随系统 > 直连」，AI 站点还能再单独指定代理
 - **中文搜得准** —— SQLite FTS5 本地索引，中文按子串命中，支持 `from:` / `has:attachment` / `is:unread` / `before:`
-- **收信安全默认收紧** —— HTML 白名单清洗 + 沙箱渲染，远程图片默认拦截，密钥只进 Windows 凭据管理器
+- **收信安全默认收紧** —— HTML 白名单清洗 + 沙箱渲染，远程图片默认拦截，密钥只进系统保险箱（Windows 凭据管理器 / Linux Secret Service）
 - **AI 与 MCP 默认关闭** —— AI 每次外发先弹窗写清「发给谁 / 哪个模型 / 是否本地」，点头才发、可一键全关；MCP 默认只读且只走本地 stdio，不监听端口；两者调用都在本地留审计
 - **多维度自动分类** —— 「标签组」一个判断维度一组，一封邮件在每个开启的组里各有一条结果，互不覆盖
 - **桌面集成与签名更新** —— 托盘常驻、单实例、开机静默启动、数据目录可自选；**设置 → 关于** 能检查更新、就地下载安装签名过的更新包，装完重启进新版本
@@ -49,7 +49,7 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 
 | 关注点 | 常见做法 | Y-Mail |
 |---|---|---|
-| 邮件存哪 | 不少客户端经由第三方云服务同步，换台设备要登录该服务 | 邮件从你自己的邮箱服务器直接取到本机，不经过 Y-Mail 云端；密钥只进 Windows 凭据管理器，不注册账号、无遥测 |
+| 邮件存哪 | 不少客户端经由第三方云服务同步，换台设备要登录该服务 | 邮件从你自己的邮箱服务器直接取到本机，不经过 Y-Mail 云端；密钥只进系统保险箱，不注册账号、无遥测 |
 | 要不要花钱 | 不少客户端是订阅制，或免费版限功能、限账号数 | MIT 开源，功能不做付费墙 |
 | 国内邮箱 | 对 163 / QQ / 企微的授权码和文件夹怪癖，支持往往一般或要额外配置 | 163 / QQ / 企微用授权码，Gmail / Outlook 用 OAuth2，同一套界面、同一个收件箱 |
 | 网络环境 | 不少客户端只有一个全局代理开关 | 代理按账号配：「账号级 > 全局自定义 > 跟随系统 > 直连」；AI 站点还能再单独指定代理 |
@@ -90,8 +90,9 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 
 ### 系统要求
 
-- Windows 10 / 11（x64），需 WebView2 运行时
-- MSVC 生成工具（`x86_64-pc-windows-msvc` 目标）
+- Windows 10 / 11（x64）或 Linux（x64，X11 / Wayland）
+- Windows 需 WebView2 运行时；Linux 需 WebKitGTK 4.1 等系统库和一个可用的系统保险箱服务（见下方「Linux 构建前提」）
+- Windows 打包需 MSVC 生成工具（`x86_64-pc-windows-msvc` 目标）
 - 从源码构建另需：Node.js 24+ 与 npm 11+、Rust stable（`rust-toolchain.toml` 已固定 channel 与组件，`rustup` 会自动按需安装）
 
 ### 从源码构建
@@ -105,6 +106,54 @@ npm run tauri dev           # 或：启动桌面应用（开发模式）
 
 > `npm run tauri build` 会同时产出更新包，因此需要 `TAURI_SIGNING_PRIVATE_KEY` 里的签名私钥；没配会报「A public key has been found, but no private key」。只想在本机试装、不打算发布时，加 `--no-sign` 跳过签名。
 
+### Linux 构建前提
+
+Linux 目前只验证了从源码构建并直接运行，不产出 deb / rpm / AppImage。
+
+Ubuntu 22.04 / Debian 系先确认 PipeWire 版本：Ubuntu 22.04 默认源里的
+`libpipewire-0.3-dev` 是 0.3.48，截图依赖 `xcap` 的 `libspa` 会编译失败；
+需要先换到 1.0.5 及以上（新发行版的包或从 PipeWire 源码编译安装）。用
+`pkg-config --modversion libpipewire-0.3` 确认实际版本后，再装系统库：
+
+```bash
+sudo apt update
+sudo apt install -y build-essential pkg-config \
+  libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
+  libayatana-appindicator3-dev libxdo-dev libssl-dev \
+  libdbus-1-dev libxcb1-dev
+# 下面这包必须是 1.0.5 及以上；Ubuntu 22.04 默认源只有 0.3.48，别直接装默认版。
+sudo apt install -y libpipewire-0.3-dev
+```
+
+有两个容易漏掉的点：
+
+- `pkg-config` 和 `libdbus-1-dev` 缺一不可。Linux 的系统保险箱通过 D-Bus 访问，`mise run setup` 编译 MCP 附属程序时会连带编译 `mail-core`，缺这两个会卡在附属程序编译这一步。
+- PipeWire 开发头文件要 1.0.5 及以上；换成 1.0.5 后 `libspa` 才能编过，0.3.48 会失败。
+
+系统保险箱（Secret Service）至少要有一个在跑：
+
+- GNOME 桌面：`gnome-keyring`（Ubuntu 默认）
+- KDE Plasma：KWallet
+- 其它桌面：带 Secret Service 集成的 KeePassXC 等
+
+可以用 `busctl --user list | grep org.freedesktop.secrets` 确认服务在线。没有服务时，保存账号凭据会明确报「系统凭据库操作失败」，不会退回明文或内存里的假保险箱。Linux 下程序与系统保险箱之间的本机传递已用 `crypto-rust` 加密，Windows 仍走系统凭据管理器。
+
+用 mise 构建：
+
+```bash
+mise install
+mise run setup     # npm ci + 调试版 MCP 附属程序
+mise run check     # 格式、静态检查、Rust 测试、前端构建与测试
+mise run build     # 产出 target/release/ymail，不产安装包
+```
+
+已验证的构建组合（2026-12-29）：
+
+| 系统 | 桌面 | PipeWire | 工具链 | 结果 |
+|---|---|---|---|---|
+| Ubuntu 22.04 x86_64 | X11 + Openbox | 1.0.5 | Node 24 / Rust stable | `mise run setup`、`check`、`build` 和桌面启动通过 |
+| Arch Linux x86_64 | X11（Xvfb + Openbox） | 1.6.12 | Node 24 / Rust 1.101.0 | `mise run setup`、`check`、`build` 和桌面启动通过 |
+
 ## 第一次使用
 
 1. 第一次打开会弹向导，选邮件数据放哪：直接用默认位置，或自己挑一个文件夹（挑完要重启生效）。
@@ -115,7 +164,7 @@ npm run tauri dev           # 或：启动桌面应用（开发模式）
 
 ## 隐私说明
 
-- 密钥只进 Windows 凭据管理器，数据库 / 日志 / 报错里没有明文。
+- 密钥只进系统保险箱（Windows 凭据管理器 / Linux Secret Service），数据库 / 日志 / 报错里没有明文。
 - 同步、搜索、读信、附件都在本机完成；应用无遥测、不上报。
 - HTML 邮件里的远程图片默认拦截，单封放行才加载。
 - AI / 翻译默认关闭，逐次授权；模型输出只作纯文本渲染。

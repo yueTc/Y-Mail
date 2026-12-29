@@ -44,4 +44,5 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 keyring = { workspace = true, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { workspace = true, features = ["sync-secret-service"] }
+# crypto-rust：让程序与 Secret Service 之间的本机传递走加密会话，避免凭据明文过 D-Bus。
+keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust"] }
