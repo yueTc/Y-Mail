@@ -3,10 +3,11 @@
 # 先编 MCP 附属程序：src-tauri 把它列为 externalBin，缺了连 cargo check 都会失败。
 #
 # Linux 系统依赖（Ubuntu 22.04 已验证）：
-#   build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev
+#   build-essential pkg-config libclang-dev libwebkit2gtk-4.1-dev libgtk-3-dev
 #   libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev
 #   libssl-dev libdbus-1-dev libxcb1-dev libpipewire-0.3-dev
-# 其中 pkg-config 和 libdbus-1-dev 是系统保险箱（Secret Service）编译所需；
+# 编译系统保险箱支持需要 pkg-config 和 libdbus-1-dev。
+# 截图依赖通过 bindgen 读取头文件，需要 libclang-dev。
 # PipeWire 开发头文件必须 >= 1.0.5，Ubuntu 22.04 自带的 0.3.48 会让 xcap 的
 # libspa 编译失败。保险箱服务需要 GNOME Keyring / KWallet / KeePassXC 之一。
 

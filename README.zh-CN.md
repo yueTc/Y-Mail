@@ -110,25 +110,26 @@ npm run tauri dev           # 或：启动桌面应用（开发模式）
 
 Linux 目前只验证了从源码构建并直接运行，不产出 deb / rpm / AppImage。
 
-Ubuntu 22.04 / Debian 系先确认 PipeWire 版本：Ubuntu 22.04 默认源里的
-`libpipewire-0.3-dev` 是 0.3.48，截图依赖 `xcap` 的 `libspa` 会编译失败；
-需要先换到 1.0.5 及以上（新发行版的包或从 PipeWire 源码编译安装）。用
-`pkg-config --modversion libpipewire-0.3` 确认实际版本后，再装系统库：
+在 Ubuntu / Debian 上，先安装下面的编译工具和系统库。
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config \
+sudo apt install -y build-essential pkg-config libclang-dev \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
   libayatana-appindicator3-dev libxdo-dev libssl-dev \
   libdbus-1-dev libxcb1-dev
-# 下面这包必须是 1.0.5 及以上；Ubuntu 22.04 默认源只有 0.3.48，别直接装默认版。
-sudo apt install -y libpipewire-0.3-dev
 ```
 
-有两个容易漏掉的点：
+截图功能还需要 PipeWire 开发文件。Ubuntu 22.04 默认提供的 0.3.48 会导致 `libspa` 编译失败。
+软件源提供 1.0.5 或更高版本时，运行下面的命令。否则请从源码安装新版 PipeWire，跳过第一行，只运行第二行检查版本。
 
-- `pkg-config` 和 `libdbus-1-dev` 缺一不可。Linux 的系统保险箱通过 D-Bus 访问，`mise run setup` 编译 MCP 附属程序时会连带编译 `mail-core`，缺这两个会卡在附属程序编译这一步。
-- PipeWire 开发头文件要 1.0.5 及以上；换成 1.0.5 后 `libspa` 才能编过，0.3.48 会失败。
+```bash
+sudo apt install -y libpipewire-0.3-dev
+pkg-config --modversion libpipewire-0.3
+```
+
+- `mise run setup` 编译附属程序时需要 `pkg-config` 和 `libdbus-1-dev` 来接入系统保险箱。
+- 编译截图依赖时，`bindgen` 需要 `libclang` 读取头文件。如果提示 `Unable to find libclang`，请确认已安装 `libclang-dev`。
 
 系统保险箱（Secret Service）至少要有一个在跑：
 

@@ -110,22 +110,26 @@ npm run tauri dev           # or: run the desktop app in development mode
 
 Linux is currently verified for building from source and running the binary directly; no deb / rpm / AppImage packaging yet.
 
-On Ubuntu 22.04 / Debian, check PipeWire first: the default `libpipewire-0.3-dev` on Ubuntu 22.04 is 0.3.48, which makes `libspa` (used by `xcap` for screenshots) fail to compile. Install 1.0.5 or newer (from a newer distribution package or by building PipeWire from source) and confirm with `pkg-config --modversion libpipewire-0.3`. Then install the system libraries:
+On Ubuntu or Debian, install the build tools and system libraries first.
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config \
+sudo apt install -y build-essential pkg-config libclang-dev \
   libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev librsvg2-dev \
   libayatana-appindicator3-dev libxdo-dev libssl-dev \
   libdbus-1-dev libxcb1-dev
-# Must be 1.0.5+; Ubuntu 22.04's default repository only has 0.3.48.
-sudo apt install -y libpipewire-0.3-dev
 ```
 
-Two things that are easy to miss:
+Screen capture also requires the PipeWire development files. Ubuntu 22.04 ships 0.3.48, which fails to compile `libspa`.
+If your package repository offers 1.0.5 or later, run both commands below. Otherwise, build and install a newer PipeWire from source and run only the second command to check the version.
 
-- `pkg-config` and `libdbus-1-dev` are both required. The Linux keychain is reached over D-Bus; `mise run setup` builds the MCP sidecar, which pulls in `mail-core`, and without these two it stalls while compiling the sidecar.
-- PipeWire headers must be 1.0.5 or newer; 0.3.48 fails in `libspa`.
+```bash
+sudo apt install -y libpipewire-0.3-dev
+pkg-config --modversion libpipewire-0.3
+```
+
+- `mise run setup` needs `pkg-config` and `libdbus-1-dev` to build the sidecar with system keychain support.
+- When building the screen capture dependencies, `bindgen` uses `libclang` to read the headers. If you see `Unable to find libclang`, check that `libclang-dev` is installed.
 
 At least one Secret Service provider must be running:
 
