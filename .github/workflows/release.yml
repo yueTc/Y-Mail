@@ -76,7 +76,7 @@ jobs:
   linux:
     name: 构建并发布 Linux 安装包
     needs: windows
-    if: github.event_name == 'workflow_dispatch' || needs.windows.result == 'success'
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || needs.windows.result == 'success') }}
     runs-on: ubuntu-24.04
     steps:
       - name: 检出代码
