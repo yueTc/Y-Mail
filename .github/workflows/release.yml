@@ -135,7 +135,7 @@ jobs:
             exit 1
           fi
           PKG=$(dpkg-deb -f "${DEBS[0]}" Package)
-          sudo apt-get install -y "${DEBS[0]}"
+          sudo apt-get install -y "$PWD/${DEBS[0]}"
           BIN=$(dpkg -L "$PKG" | awk '$0 ~ /^\/usr\/bin\// { print; exit }')
           SIDECAR=$(dpkg -L "$PKG" | awk '$0 ~ /\/ymail-mcp$/ { print; exit }')
           test -n "$BIN"
