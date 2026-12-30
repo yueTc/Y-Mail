@@ -85,8 +85,9 @@ _163、QQ、企业微信、Gmail、Outlook —— 收进同一个收件箱_
 | 平台 | 安装包 |
 |---|---|
 | **Windows 10 / 11（x64）** | [`Y-Mail_0.4.14_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_x64_en-US.msi)（MSI，推荐，约 14 MB）<br/>[`Y-Mail_0.4.14_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_x64-setup.exe)（NSIS，约 10 MB） |
+| **Linux（x64）** | [`Y-Mail_0.4.14_amd64.AppImage`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_amd64.AppImage)（AppImage，约 92 MB）<br/>[`Y-Mail_0.4.14_amd64.deb`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_amd64.deb)（Debian / Ubuntu 安装包，约 19 MB） |
 
-仓库目前只发布 Windows x64 的两个安装包（MSI 与 NSIS，装哪个都行）；其它平台暂未提供。
+Windows x64 和 Linux x64 都已发布安装包。Linux 可下载 `.AppImage` 后加执行权限直接运行，或运行 `sudo apt install ./Y-Mail_0.4.14_amd64.deb` 安装 `.deb` 包。运行依赖和从源码构建说明见下方「Linux 构建前提」。
 
 ### 系统要求
 
@@ -108,7 +109,7 @@ npm run tauri dev           # 或：启动桌面应用（开发模式）
 
 ### Linux 构建前提
 
-Linux 目前只验证了从源码构建并直接运行，不产出 deb / rpm / AppImage。
+GitHub Releases 提供 Linux x64 的 `.deb` 与 `.AppImage` 安装包。发布流程会在 Ubuntu 24.04 上构建，并在无头 X11 环境里检查安装和启动；暂未提供 rpm 包。
 
 在 Ubuntu / Debian 上，先安装下面的编译工具和系统库。
 
