@@ -136,7 +136,7 @@ jobs:
           fi
           PKG=$(dpkg-deb -f "${DEBS[0]}" Package)
           sudo apt-get install -y "$PWD/${DEBS[0]}"
-          BIN=$(dpkg -L "$PKG" | awk '$0 ~ /^\/usr\/bin\// { print; exit }')
+          BIN=$(dpkg -L "$PKG" | awk '$0 ~ /^\/usr\/bin\/ymail$/ { print; exit }')
           SIDECAR=$(dpkg -L "$PKG" | awk '$0 ~ /\/ymail-mcp$/ { print; exit }')
           test -n "$BIN"
           test -n "$SIDECAR"
