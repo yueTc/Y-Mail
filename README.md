@@ -85,8 +85,9 @@ Grab the latest version from [**GitHub Releases**](https://github.com/yueTc/Y-Ma
 | Platform | Installer |
 |---|---|
 | **Windows 10 / 11 (x64)** | [`Y-Mail_0.4.14_x64_en-US.msi`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_x64_en-US.msi) (MSI, recommended, ~14 MB)<br/>[`Y-Mail_0.4.14_x64-setup.exe`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_x64-setup.exe) (NSIS, ~10 MB) |
+| **Linux (x64)** | [`Y-Mail_0.4.14_amd64.AppImage`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_amd64.AppImage) (AppImage, ~92 MB)<br/>[`Y-Mail_0.4.14_amd64.deb`](https://github.com/yueTc/Y-Mail/releases/download/v0.4.14/Y-Mail_0.4.14_amd64.deb) (Debian / Ubuntu package, ~19 MB) |
 
-Only Windows x64 installers are published for now, in two flavours (MSI and NSIS — either one works). Linux is currently built from source; see [Linux build prerequisites](#linux-build-prerequisites).
+Windows x64 and Linux x64 installers are published. On Linux, run `chmod +x Y-Mail_0.4.14_amd64.AppImage` and launch it directly, or install the Debian package with `sudo apt install ./Y-Mail_0.4.14_amd64.deb`. See [Linux build prerequisites](#linux-build-prerequisites) for runtime requirements and source builds.
 
 ### Requirements
 
@@ -108,7 +109,7 @@ npm run tauri dev           # or: run the desktop app in development mode
 
 ### Linux build prerequisites
 
-Linux is currently verified for building from source and running the binary directly; no deb / rpm / AppImage packaging yet.
+GitHub Releases provides Linux x64 `.deb` and `.AppImage` packages. The release workflow builds them on Ubuntu 24.04 and checks installation and launch in a headless X11 environment. rpm packages are not provided.
 
 On Ubuntu or Debian, install the build tools and system libraries first.
 
